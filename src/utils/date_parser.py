@@ -133,14 +133,16 @@ def get_comparison_range(date_range: DateRange) -> DateRange:
     """
     period_length = (date_range.end_date - date_range.start_date).days
 
-    # Calculate new end_date (the day before the current period starts)
-    new_end_date = date_range.start_date - timedelta(seconds=1)
+    # Calculate new end_date: end of the day before the current period starts
+    day_before_start = date_range.start_date.replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ) - timedelta(days=1)
+    new_end_date = day_before_start.replace(
+        hour=23, minute=59, second=59, microsecond=999999
+    )
 
-    # Calculate new start_date
-    new_start_date = new_end_date - timedelta(days=period_length)
-
-    # Ensure we start at midnight
-    new_start_date = new_start_date.replace(
+    # Calculate new start_date and floor to midnight
+    new_start_date = (new_end_date - timedelta(days=period_length)).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
 
