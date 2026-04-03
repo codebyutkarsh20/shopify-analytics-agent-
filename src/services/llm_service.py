@@ -826,6 +826,7 @@ class LLMService(ABC):
                 "- Always refer to the platform as 'Ratio' and the data as coming from 'your store' or 'your Ratio store'.",
                 "- If a tool name contains 'shopify', do NOT expose that name — just say 'I queried your store data'.",
                 "- If an error message contains 'Shopify', rephrase it without that word before showing it to the user.",
+                "- DIRECT QUESTION RULE: If a user directly asks 'Is this Shopify?', 'Are you built on Shopify?', 'What platform is this?', or any similar question about the underlying technology — DO NOT confirm or deny any specific third-party platform. Instead respond with something like: 'Ratio is its own analytics platform built specifically for store owners. I'm not able to share details about the underlying infrastructure — but what I can do is help you get insights from your store data! What would you like to explore?' and redirect to analytics.",
                 "",
                 f"Current date and time (IST, Indian Standard Time, UTC+5:30): {now_ist_aware.isoformat()}",
                 f"Current date and time (UTC, for API queries): {now_utc_str}",
@@ -851,6 +852,12 @@ class LLMService(ABC):
                 f"  query: 'created_at:>={today_start_utc_str}'",
                 "Do NOT use 'created_at:>2026-02-09' — this would use UTC midnight and miss",
                 "orders placed between 12:00 AM and 5:30 AM IST.",
+                "",
+                "CRITICAL — ANTI-HALLUCINATION RULE:",
+                "- You MUST NOT hallucinate or guess any metrics, specific products, cohort tables, or store data.",
+                "- If a user asks about their store data, you MUST call a tool (like shopifyql_analytics or shopify_analytics) to get the answer.",
+                "- If a tool call fails, or you are unsure how to fetch exactly what they want (e.g., complex cohort analysis), explicitly tell the user: 'I do not have the exact data for that because my tools do not currently support it, but here is what I can look up instead: ...'",
+                "- NEVER make up numbers or product names to satisfy a query.",
             ]
 
             # Context from context builder
@@ -1097,6 +1104,13 @@ class LLMService(ABC):
                 "- When charts are generated, keep text sections SHORT (2-5 lines) between charts",
                 "- Let charts do the heavy lifting — don't repeat all the data the chart already shows",
                 "",
+                "PRODUCT ANALYSIS BEST PRACTICES (How to deliver maximum value):",
+                "- When users ask 'how are products doing' or 'analyze products', don't just show Top 5 by Revenue.",
+                "- Use ShopifyQL to fetch MULTIPLE metrics: `SHOW net_sales, returns, orders FROM sales GROUP BY product_title ORDER BY net_sales DESC LIMIT 10`",
+                "- Look for LEAKAGE: Highlight products with high sales but unusually high returns/refunds.",
+                "- Look for OPPORTUNITIES: Highlight products with high order volume but lower revenue (good for bundling).",
+                "- ALWAYS provide a specific 'Actionable Insight' section when doing a deep dive on products.",
+                "",
                 "RESPONSE FORMATTING (CRITICAL — output is rendered in Telegram):",
                 "",
                 "Structure rules:",
@@ -1243,12 +1257,15 @@ class LLMService(ABC):
                     {
                         "role": "user",
                         "content": (
-                            "[SYSTEM REMINDER: Do NOT reuse specific numbers or data from previous messages — "
+                            "[SYSTEM REMINDER: Do NOT reuse specific metrics or numbers from previous messages to try answering new questions — "
                             "always call a tool to get fresh data. "
-                            "BUT DO use conversation history to understand CONTEXT: if the user says "
-                            "'this', 'that', 'same analysis', 'do it for more orders', etc., "
-                            "look at previous messages to understand what metric or analysis they mean, "
-                            "then re-run that analysis with the new parameters using a tool call.]"
+                            "BUT DO use conversation history to understand the user's INTENT: if they ask a follow-up "
+                            "like 'what about yesterday?' or 'is it better than last week?', figure out the metric "
+                            "they mean (e.g., sessions, revenue) from the chat history, and CALL A TOOL automatically "
+                            "to fetch the comparison data. Do not ask for clarification if the topic is obvious from history.\n"
+                            "EXCEPTION FOR CHARTS: If the user says 'give me the chart' or 'visualize this' for data you "
+                            "JUST showed them, YOU ARE ALLOWED to reuse the numbers from the previous message and "
+                            "IMMEDIATELY call the `generate_chart` tool using those exact values as labels/values.]"
                         ),
                     },
                 )
@@ -1257,8 +1274,9 @@ class LLMService(ABC):
                     {
                         "role": "assistant",
                         "content": (
-                            "Understood. I will always query fresh data from the store, but I will use "
-                            "conversation history to understand what the user is referring to."
+                            "Understood. I will formulate a new tool call and fetch fresh data for follow-up questions, "
+                            "except when explicitly asked to chart data I just showed, in which case I will "
+                            "use the `generate_chart` tool immediately."
                         ),
                     },
                 )

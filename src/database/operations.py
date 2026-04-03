@@ -135,10 +135,23 @@ class DatabaseOperations:
                 session.add(user)
                 session.commit()
                 session.refresh(user)
+            else:
+                # Update name fields if they were missing and Telegram sent them now
+                updated = False
+                if not user.first_name and first_name:
+                    user.first_name = first_name
+                    updated = True
+                if not user.telegram_username and telegram_username:
+                    user.telegram_username = telegram_username
+                    updated = True
+                if updated:
+                    session.commit()
+                    session.refresh(user)
 
             return user
         finally:
             session.close()
+
 
     def update_user_activity(self, user_id: int) -> None:
         """

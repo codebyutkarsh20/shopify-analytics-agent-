@@ -197,12 +197,9 @@ class BotCommands:
 
             instructions = (
                 "<b>🔗 Connect Your Ratio Store</b>\n\n"
-                "I'll help you connect your store. Please provide:\n\n"
-                "1. Your shop domain (e.g., <code>myshop.myshopify.com</code>)\n"
-                "2. Your API access token\n\n"
-                "For security reasons, send them as a single message in this format:\n"
-                "<code>domain:token</code>\n\n"
-                "<i>Example:</i> <code>myshop.myshopify.com:shpat_abc123xyz</code>\n\n"
+                "I'll help you connect your store. Please send your store credentials in this format:\n\n"
+                "<code>store-domain:access-token</code>\n\n"
+                "You can find these in your store's admin settings under API credentials.\n\n"
                 "⚠️ <b>Important:</b> I will delete your message containing the token immediately after reading it for security."
             )
 
@@ -242,8 +239,8 @@ class BotCommands:
         try:
             if ":" not in message_text:
                 error_msg = (
-                    "❌ Invalid format. Please use: <code>domain:token</code>\n\n"
-                    "<i>Example:</i> <code>myshop.myshopify.com:shpat_abc123xyz</code>"
+                    "❌ Invalid format. Please use: <code>store-domain:access-token</code>\n\n"
+                    "Send your store domain and API token separated by a colon."
                 )
                 await update.message.reply_text(error_msg, parse_mode=PARSE_MODE)
                 return True
@@ -272,8 +269,8 @@ class BotCommands:
 
             if not re.match(r"^[\w\-]+\.myshopify\.com$", domain):
                 await update.message.reply_text(
-                    "❌ Invalid domain format. "
-                    "Expected something like <code>myshop.myshopify.com</code>.",
+                    "❌ Invalid store domain. "
+                    "Please check your store domain and try again.",
                     parse_mode=PARSE_MODE,
                 )
                 return True
