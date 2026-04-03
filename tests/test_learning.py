@@ -208,21 +208,12 @@ class TestContextBuilder:
 
         builder = ContextBuilder(db_ops)
 
-        # Note: The context builder implementation accesses QueryPattern objects with ["pattern_value"]
-        # which will fail since they are SQLAlchemy models. This test verifies the structure
-        # that should be returned. In a real implementation, items would need to be converted
-        # to attributes or dicts first.
         context = builder.build_context(sample_user.id)
         assert "revenue" in context["favorite_metrics"]
         assert "last_7_days" in context["preferred_time_ranges"]
 
     def test_format_context_for_prompt(self, db_ops, sample_user):
-        """Test formatting context into readable string for system prompt.
-
-        This test verifies the formatter can handle context dicts properly.
-        """
-        # Create a manually constructed context to test the formatter
-        # (avoiding the bug in build_context)
+        """Test formatting context into readable string for system prompt."""
         mock_context = {
             "favorite_metrics": ["revenue", "orders"],
             "preferred_time_ranges": ["last_7_days"],
@@ -267,10 +258,6 @@ class TestPreferenceManager:
         """Test setting a manual preference (from /settings command).
 
         Manual preferences should have full confidence (1.0).
-
-        Note: The current implementation has a bug where it calls db_ops.set_preference()
-        with 'key' and 'value' parameters, but the actual method uses 'preference_key'
-        and 'preference_value'.
         """
         manager = PreferenceManager(db_ops)
 
@@ -288,10 +275,6 @@ class TestPreferenceManager:
         """Test auto-updating preferences from stored patterns.
 
         When patterns exceed threshold, should automatically create preferences.
-
-        Note: The current implementation of update_preferences_from_patterns has a bug
-        where it tries to access QueryPattern objects with dictionary syntax ["frequency"]
-        instead of attribute access .frequency. This test documents that issue.
         """
         # Create patterns that exceed threshold (5 by default)
         for _ in range(6):

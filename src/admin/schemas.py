@@ -97,6 +97,45 @@ class PaginatedConversations(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Sessions
+# ---------------------------------------------------------------------------
+
+class SessionOut(BaseModel):
+    id: int
+    user_id: int
+    user_display_name: Optional[str] = None
+    channel_type: str = "telegram"
+    started_at: Optional[str] = None
+    last_message_at: Optional[str] = None
+    ended_at: Optional[str] = None
+    primary_intent: Optional[str] = None
+    message_count: int = 0
+    session_summary: Optional[str] = None
+    first_message_preview: Optional[str] = None
+
+
+class SessionDetailOut(BaseModel):
+    id: int
+    user_id: int
+    user_display_name: Optional[str] = None
+    channel_type: str = "telegram"
+    started_at: Optional[str] = None
+    last_message_at: Optional[str] = None
+    ended_at: Optional[str] = None
+    primary_intent: Optional[str] = None
+    message_count: int = 0
+    session_summary: Optional[str] = None
+    conversations: list[dict] = []
+
+
+class PaginatedSessions(BaseModel):
+    total: int
+    page: int
+    limit: int
+    sessions: list[SessionOut]
+
+
+# ---------------------------------------------------------------------------
 # Analytics
 # ---------------------------------------------------------------------------
 

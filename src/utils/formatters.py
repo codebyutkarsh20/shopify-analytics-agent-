@@ -381,7 +381,7 @@ def format_welcome_message(user_name: str = "there") -> str:
     safe_name = escape(user_name)
     return (
         f"👋 <b>Welcome, {safe_name}!</b>\n\n"
-        "I'm your <b>Shopify Analytics Assistant</b>. "
+        "I'm your <b>Ratio Analytics Assistant</b>. "
         "Ask me anything about your store — sales, products, customers, and more.\n\n"
         "<b>Try asking:</b>\n"
         '• "Show me sales for last 7 days"\n'
@@ -416,7 +416,7 @@ def format_help_message() -> str:
 
         "⚙️ <b>Bot Commands</b>\n"
         "• /start — Initialize the bot\n"
-        "• /connect — Connect your Shopify store\n"
+        "• /connect — Connect your Ratio store\n"
         "• /status — Check connection status\n"
         "• /settings — View preferences\n"
         "• /link — Link Telegram &amp; WhatsApp accounts\n"

@@ -127,7 +127,7 @@ class ContextBuilder:
             for item in query_type_patterns
         }
 
-        # Build recent patterns list for claude_service compatibility
+        # Build recent patterns list for LLM service system prompt
         recent_patterns = []
         all_patterns = self.db_ops.get_top_patterns(user_id, limit=5)
         for p in all_patterns:
@@ -158,7 +158,7 @@ class ContextBuilder:
             "business_context": business_context,
             "query_type_distribution": query_type_distribution,
             "user_preferences": all_preferences,
-            # Aliases used by claude_service._build_system_prompt
+            # Aliases used by LLMService._build_system_prompt
             "preferences": all_preferences,
             "recent_patterns": recent_patterns,
             "past_errors": past_errors,

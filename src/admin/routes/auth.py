@@ -65,7 +65,7 @@ async def change_password(
 ):
     admin = _queries.get_admin_by_username(username)
     if not admin or not verify_password(body.current_password, admin.password_hash):
-        raise HTTPException(status_code=400, detail="Current password is incorrect")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect")
 
     if len(body.new_password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")

@@ -279,8 +279,8 @@ class MessageHandler:
             store = self.db_ops.get_store_by_user(user.id)
             if not store:
                 no_store_msg = (
-                    "⚠️ <b>No Shopify Store Connected</b>\n\n"
-                    "I need your Shopify store credentials to help with analytics.\n\n"
+                    "⚠️ <b>No Store Connected</b>\n\n"
+                    "I need your store credentials to help with analytics.\n\n"
                     "Use /connect to connect your store."
                 )
                 await update.message.reply_text(

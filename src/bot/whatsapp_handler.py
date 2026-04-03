@@ -642,7 +642,7 @@ class WhatsAppWebhookHandler:
             if not store:
                 await self._send_text(
                     from_number,
-                    "⚠️ *No Shopify Store Connected*\n\nI need your Shopify store credentials to help with analytics.\n\n"
+                    "⚠️ *No Store Connected*\n\nI need your store credentials to help with analytics.\n\n"
                     "Send your credentials in this format:\n"
                     "`connect domain:token`\n\n"
                     "Example: `connect myshop.myshopify.com:shpat_abc123xyz`",

@@ -33,7 +33,12 @@ def verify_password(plain: str, hashed: str) -> bool:
 def _get_secret() -> str:
     secret = settings.admin_dashboard.jwt_secret
     if not secret:
-        # Fallback — NOT safe for production; warn at startup instead
+        import warnings
+        warnings.warn(
+            "ADMIN_JWT_SECRET is not set — using insecure default. "
+            "Set it in your .env for production!",
+            stacklevel=2,
+        )
         secret = "insecure-default-jwt-secret"
     return secret
 

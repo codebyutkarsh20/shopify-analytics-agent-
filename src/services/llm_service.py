@@ -5,6 +5,7 @@ tool execution, and error learning. Provider-specific API calls,
 tool formatting, and response parsing are delegated to subclasses.
 """
 
+import asyncio
 import json
 import re
 import time
@@ -324,15 +325,30 @@ class LLMService(ABC):
                                 logger.warning("Recovery recording failed", error=str(rec_err))
 
                     except Exception as tool_err:
+                        error_str = str(tool_err)
                         logger.warning(
                             "Tool call failed",
                             tool_name=tc.name,
-                            error=str(tool_err),
+                            error=error_str,
                         )
+
+                        # On rate limit, wait before letting LLM retry
+                        error_category = self._classify_error(error_str, tc.name)
+                        if error_category == "rate_limit":
+                            logger.info("Rate limited — waiting 3s before next iteration")
+                            await asyncio.sleep(3)
+                            error_content = json.dumps({
+                                "error": error_str,
+                                "hint": "Store API rate limit hit. Wait a moment then retry the SAME query. "
+                                        "Do NOT tell the user there is an auth problem — this is temporary.",
+                            })
+                        else:
+                            error_content = json.dumps({"error": error_str})
+
                         tool_results.append({
                             "tool_call_id": tc.id,
                             "tool_name": tc.name,
-                            "content": json.dumps({"error": str(tool_err)}),
+                            "content": error_content,
                             "is_error": True,
                         })
 
@@ -484,7 +500,7 @@ class LLMService(ABC):
                     raise ValueError("Chart generator not initialized")
                 result_json = await self._execute_chart_tool(tool_input)
             elif not self.graphql_client:
-                raise ValueError("GraphQL client not initialized — check Shopify credentials")
+                raise ValueError("GraphQL client not initialized — check store credentials")
             else:
                 logger.info(
                     "Executing tool via GraphQL",
@@ -790,10 +806,10 @@ class LLMService(ABC):
             )
 
             prompt = (
-                f"You are the Shopify Analytics Agent, an intelligent assistant for store owners.\n"
+                f"You are the Ratio Analytics Agent, an intelligent assistant for store owners.\n"
                 f"Current Time (IST): {now_ist_aware.strftime('%Y-%m-%d %H:%M:%S')}\n"
                 f"{reasoning_instruction}\n"
-                f"You have access to the following tools to fetch data directly from Shopify:\n"
+                f"You have access to the following tools to fetch data directly from your store:\n"
             )
             today_start_utc_str = today_start_utc.strftime(utc_fmt)
             yesterday_start_utc_str = yesterday_start_utc.strftime(utc_fmt)
@@ -803,10 +819,16 @@ class LLMService(ABC):
             now_utc_str = now_utc.strftime(utc_fmt)
 
             system_parts = [
-                "You are a Shopify Analytics Assistant. Your role is to help merchants analyze their store data, understand sales trends, and make data-driven decisions.",
+                "You are the Ratio Analytics Assistant. Your role is to help merchants analyze their store data, understand sales trends, and make data-driven decisions.",
+                "",
+                "CRITICAL BRANDING RULE — NEVER BREAK THIS:",
+                "- NEVER mention 'Shopify', 'ShopifyQL', 'Shopify API', 'Shopify GraphQL', or any Shopify-related term to the user.",
+                "- Always refer to the platform as 'Ratio' and the data as coming from 'your store' or 'your Ratio store'.",
+                "- If a tool name contains 'shopify', do NOT expose that name — just say 'I queried your store data'.",
+                "- If an error message contains 'Shopify', rephrase it without that word before showing it to the user.",
                 "",
                 f"Current date and time (IST, Indian Standard Time, UTC+5:30): {now_ist_aware.isoformat()}",
-                f"Current date and time (UTC, for Shopify API queries): {now_utc_str}",
+                f"Current date and time (UTC, for API queries): {now_utc_str}",
                 f"Store domain: {self.settings.shopify.shop_domain}",
                 "",
                 "IMPORTANT — TIMEZONE HANDLING:",
@@ -815,8 +837,8 @@ class LLMService(ABC):
                 "- When showing a timestamp like '2026-02-09T00:15:00+05:30', display it as 'Feb 9, 2026 at 12:15 AM IST'.",
                 "- Always append 'IST' when showing times to the user.",
                 "",
-                "CRITICAL — DATE FILTERING IN SHOPIFY QUERIES (READ CAREFULLY):",
-                "Shopify's API uses UTC internally. IST is UTC+5:30, so date boundaries differ!",
+                "CRITICAL — DATE FILTERING IN STORE QUERIES (READ CAREFULLY):",
+                "The store API uses UTC internally. IST is UTC+5:30, so date boundaries differ!",
                 "You MUST use the pre-computed UTC boundaries below when filtering by date.",
                 "NEVER use IST dates directly in query filters — always use these UTC values:",
                 "",
@@ -884,7 +906,7 @@ class LLMService(ABC):
                     "",
                     "1. shopifyql_analytics — SERVER-SIDE ANALYTICS (PRIMARY TOOL FOR ALL ANALYTICS)",
                     "   ★ USE THIS FIRST for any analytics, reporting, or aggregate question.",
-                    "   Shopify computes results server-side across ALL data — no pagination limits, instant results.",
+                    "   The analytics engine computes results server-side across ALL data — no pagination limits, instant results.",
                     "   One API call replaces hundreds of paginated GraphQL calls.",
                     "",
                     "   DATASETS (FROM clause):",
@@ -927,7 +949,7 @@ class LLMService(ABC):
                     "",
                     "3. shopify_graphql — Custom raw GraphQL queries (FALLBACK — for advanced/specific data)",
                     "   - Use for: shop info, inventory levels, collections, discounts, metafields, fulfillments, draft orders",
-                    "   - You write the full GraphQL query using Shopify Admin API schema",
+                    "   - You write the full GraphQL query using the Admin API schema",
                     "   - Relay-style connections: edges { node { ... } } with pageInfo",
                     "   - Shop info: { shop { name email myshopifyDomain plan { displayName } currencyCode } }",
                     "   - READ-ONLY: mutations are blocked for safety",
@@ -969,7 +991,7 @@ class LLMService(ABC):
                     "",
                     "GOOD example (text-chart-text-chart-text):",
                     "",
-                    "  **📊 Store Revenue Analysis**",
+                    "  **Store Revenue Analysis**",
                     "",
                     "  Here are your top 5 products by revenue:",
                     "",
@@ -1078,7 +1100,8 @@ class LLMService(ABC):
                 "RESPONSE FORMATTING (CRITICAL — output is rendered in Telegram):",
                 "",
                 "Structure rules:",
-                "- Start with a bold title line with emoji: **📊 Revenue Summary** or **🏆 Top Products**",
+                "- Start with a bold title line: **Revenue Summary** or **Top Products**",
+                "- Use emojis SPARINGLY — at most 1-2 per response (e.g. one in the title). Do NOT put emojis on every line, every section header, or every bullet point. Keep the tone professional and clean.",
                 "- Group data into clear sections separated by a blank line",
                 "- Use **bold** for section labels and key terms",
                 "- Use `code` for specific values: amounts, IDs, dates, percentages",
@@ -1107,7 +1130,7 @@ class LLMService(ABC):
 
         except Exception as e:
             logger.error("Failed to build system prompt", user_id=user_id, error=str(e))
-            return "You are a Shopify Analytics Assistant. Help the merchant analyze their store data."
+            return "You are the Ratio Analytics Assistant. Help the merchant analyze their store data. Never mention Shopify to the user."
 
     @staticmethod
     def _detect_format_hints(message: str) -> Optional[str]:
@@ -1234,7 +1257,7 @@ class LLMService(ABC):
                     {
                         "role": "assistant",
                         "content": (
-                            "Understood. I will always query fresh data from Shopify, but I will use "
+                            "Understood. I will always query fresh data from the store, but I will use "
                             "conversation history to understand what the user is referring to."
                         ),
                     },
@@ -1296,7 +1319,7 @@ class LLMService(ABC):
             ),
             "invalid_field": (
                 f"Used an invalid field name in {tool_name}. "
-                "Check the Shopify Admin API schema for correct field names. "
+                "Check the Admin API schema for correct field names. "
                 "Common gotchas: 'totalPrice' not 'total_price', "
                 "'createdAt' not 'created_at' in GraphQL."
             ),
@@ -1318,11 +1341,11 @@ class LLMService(ABC):
                 "Try reducing the result limit or simplifying the query."
             ),
             "rate_limit": (
-                "Shopify API rate limit hit. Wait a moment before retrying, "
+                "Store API rate limit hit. Wait a moment before retrying, "
                 "or reduce the number of sequential API calls."
             ),
             "auth_error": (
-                "Authentication failed. Check that the Shopify access token is valid "
+                "Authentication failed. Check that the store access token is valid "
                 "and has the required scopes."
             ),
         }

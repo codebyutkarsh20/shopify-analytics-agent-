@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 
 from src.admin.dependencies import get_current_admin
 from src.admin.schemas import PaginatedConversations, ConversationOut, ConversationDetailOut
@@ -31,8 +31,11 @@ async def list_conversations(
 ):
     page = max(1, page)
     limit = max(1, min(limit, 100))
-    df = datetime.fromisoformat(date_from) if date_from else None
-    dt = datetime.fromisoformat(date_to) if date_to else None
+    try:
+        df = datetime.fromisoformat(date_from) if date_from else None
+        dt = datetime.fromisoformat(date_to) if date_to else None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format — use ISO 8601 (e.g. 2026-01-15)")
 
     conversations, total = _queries.get_conversations_paginated(
         page=page,

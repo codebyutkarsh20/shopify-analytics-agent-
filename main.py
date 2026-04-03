@@ -270,7 +270,7 @@ class ShopifyAnalyticsBot:
 
         self._running = True
         logger.info("Starting bot polling...")
-        print("\n✅ Shopify Analytics Bot is running!")
+        print("\n✅ Ratio Analytics Bot is running!")
 
         # Start Telegram polling
         await self.application.initialize()
@@ -381,7 +381,7 @@ def main():
     print(
         """
 ╔══════════════════════════════════════════╗
-║   Shopify Analytics Agent               ║
+║   Ratio Analytics Agent                 ║
 ║   Powered by Claude AI + GraphQL        ║
 ╚══════════════════════════════════════════╝
 """

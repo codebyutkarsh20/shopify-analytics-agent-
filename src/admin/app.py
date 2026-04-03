@@ -5,10 +5,10 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 
 from src.admin.queries import DashboardQueries
 from src.admin.routes import auth, users, conversations, sessions, analytics, monitoring
+from src.config.settings import settings
 from src.database.operations import DatabaseOperations
 
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -18,16 +18,21 @@ def create_admin_app(db_ops: DatabaseOperations) -> FastAPI:
     """Build and return the FastAPI admin dashboard application."""
 
     app = FastAPI(
-        title="Shopify Analytics Agent — Admin Dashboard",
+        title="Ratio Analytics — Admin Dashboard",
         version="1.0.0",
         docs_url="/api/docs",
         redoc_url=None,
     )
 
-    # CORS (allow same-origin; loosen for dev if needed)
+    # CORS — credentials require explicit origins (not "*")
+    allowed_origins = [
+        f"http://localhost:{settings.admin_dashboard.port}",
+        "http://localhost:8501",
+        "https://zeno-dashboard.primathontech.co.in",
+    ]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

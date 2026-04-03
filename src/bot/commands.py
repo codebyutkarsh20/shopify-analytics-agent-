@@ -146,7 +146,7 @@ class BotCommands:
                     user_name=update.effective_user.first_name or "there"
                 )
                 welcome_msg += (
-                    "\n\nUse /connect to link your Shopify store."
+                    "\n\nUse /connect to link your Ratio store."
                 )
 
             await update.message.reply_text(welcome_msg, parse_mode=PARSE_MODE)
@@ -196,10 +196,10 @@ class BotCommands:
             context.user_data["connect_nonce"] = nonce
 
             instructions = (
-                "<b>🔗 Connect Your Shopify Store</b>\n\n"
-                "I'll help you connect your Shopify store. Please provide:\n\n"
+                "<b>🔗 Connect Your Ratio Store</b>\n\n"
+                "I'll help you connect your store. Please provide:\n\n"
                 "1. Your shop domain (e.g., <code>myshop.myshopify.com</code>)\n"
-                "2. Your Shopify API access token\n\n"
+                "2. Your API access token\n\n"
                 "For security reasons, send them as a single message in this format:\n"
                 "<code>domain:token</code>\n\n"
                 "<i>Example:</i> <code>myshop.myshopify.com:shpat_abc123xyz</code>\n\n"
@@ -486,7 +486,7 @@ class BotCommands:
                 status_msg = (
                     "<b>📡 Bot Status</b>\n\n"
                     "❌ <b>Store:</b> Not connected\n\n"
-                    "Use /connect to link your Shopify store, "
+                    "Use /connect to link your Ratio store, "
                     "or add credentials to your <code>.env</code> file."
                 )
 

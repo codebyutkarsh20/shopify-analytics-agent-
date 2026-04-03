@@ -153,8 +153,8 @@ class DashboardQueries:
                 "first_name": user.first_name,
                 "is_verified": user.is_verified,
                 "interaction_count": user.interaction_count,
-                "created_at": user.created_at,
-                "last_active": user.last_active,
+                "created_at": str(user.created_at) if user.created_at else None,
+                "last_active": str(user.last_active) if user.last_active else None,
                 "conversation_count": conv_count,
                 "feedback_count": fb_count,
                 "avg_quality_score": round(avg_q, 2) if avg_q else None,
@@ -225,9 +225,9 @@ class DashboardQueries:
                     "user_id": sess.user_id,
                     "user_display_name": display_name,
                     "channel_type": sess.channel_type,
-                    "started_at": sess.started_at,
-                    "last_message_at": sess.last_message_at,
-                    "ended_at": sess.ended_at,
+                    "started_at": str(sess.started_at) if sess.started_at else None,
+                    "last_message_at": str(sess.last_message_at) if sess.last_message_at else None,
+                    "ended_at": str(sess.ended_at) if sess.ended_at else None,
                     "primary_intent": sess.primary_intent,
                     "message_count": sess.message_count,
                     "session_summary": sess.session_summary,
@@ -270,7 +270,7 @@ class DashboardQueries:
                     "quality_sentiment_score": conv.quality_sentiment_score,
                     "quality_tool_score": conv.quality_tool_score,
                     "tool_calls_json": conv.tool_calls_json,
-                    "created_at": conv.created_at,
+                    "created_at": str(conv.created_at) if conv.created_at else None,
                     "feedback": [
                         {
                             "id": fb.id,
@@ -289,9 +289,9 @@ class DashboardQueries:
                 "user_id": sess.user_id,
                 "user_display_name": user.display_name if user else None,
                 "channel_type": sess.channel_type,
-                "started_at": sess.started_at,
-                "last_message_at": sess.last_message_at,
-                "ended_at": sess.ended_at,
+                "started_at": str(sess.started_at) if sess.started_at else None,
+                "last_message_at": str(sess.last_message_at) if sess.last_message_at else None,
+                "ended_at": str(sess.ended_at) if sess.ended_at else None,
                 "primary_intent": sess.primary_intent,
                 "message_count": sess.message_count,
                 "session_summary": sess.session_summary,
@@ -360,7 +360,7 @@ class DashboardQueries:
                     "query_type": conv.query_type,
                     "channel_type": conv.channel_type,
                     "response_quality_score": conv.response_quality_score,
-                    "created_at": conv.created_at,
+                    "created_at": str(conv.created_at) if conv.created_at else None,
                     "feedback_count": fb_count,
                 })
 
@@ -390,7 +390,7 @@ class DashboardQueries:
                 "tool_calls_json": conv.tool_calls_json,
                 "template_id_used": conv.template_id_used,
                 "session_id": conv.session_id,
-                "created_at": conv.created_at,
+                "created_at": str(conv.created_at) if conv.created_at else None,
                 "feedback": [
                     {
                         "id": fb.id,
@@ -564,7 +564,7 @@ class DashboardQueries:
                     "error_type": e.error_type,
                     "error_message": e.error_message,
                     "resolved": e.resolved,
-                    "created_at": e.created_at,
+                    "created_at": str(e.created_at) if e.created_at else None,
                 }
                 for e in rows
             ]
