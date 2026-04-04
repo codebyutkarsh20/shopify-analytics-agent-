@@ -421,6 +421,7 @@ function UsersPage(){
                     e('th',null,'Telegram'),e('th',null,'WhatsApp'),
                     e('th',{className:'sort',onClick:()=>doSort('interaction_count')},'Interactions'+arrow('interaction_count')),
                     e('th',null,'Verified'),
+                    e('th',{className:'sort',onClick:()=>doSort('created_at')},'Added'+arrow('created_at')),
                     e('th',{className:'sort',onClick:()=>doSort('last_active')},'Last Active'+arrow('last_active')),
                 )),
                 e('tbody',null,data.users.map(u=>
@@ -431,6 +432,7 @@ function UsersPage(){
                         e('td',null,u.whatsapp_phone||'—'),
                         e('td',null,e('span',{style:{fontWeight:600}},u.interaction_count)),
                         e('td',null,u.is_verified?e('span',{className:'badge badge-ok'},'\u2713 Yes'):e('span',{className:'badge badge-warn'},'No')),
+                        e('td',{style:{fontSize:12,color:'var(--tx2)'}},fmtDate(u.created_at)),
                         e('td',{style:{fontSize:12,color:'var(--tx2)'}},fmtDate(u.last_active)),
                     )
                 ))

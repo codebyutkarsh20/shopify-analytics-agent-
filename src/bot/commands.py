@@ -345,7 +345,7 @@ class BotCommands:
             profile = self.preference_manager.get_user_profile(user.id)
 
             query_count = profile.get('query_count', 0)
-            member_since = escape(str(profile.get('member_since', 'N/A')))
+            added_to_bot = user.created_at.strftime('%b %d, %Y at %H:%M') if user.created_at else "Unknown"
             fav_metric = escape(profile.get('favorite_metric', 'revenue'))
             time_range = escape(profile.get('preferred_time_range', 'last_7_days')).replace('_', ' ')
             query_type = escape(profile.get('primary_query_type', 'general'))
@@ -353,7 +353,7 @@ class BotCommands:
             settings_msg = (
                 "<b>⚙️ Your Settings</b>\n\n"
                 f"📋 <b>Profile</b>\n"
-                f"• Member since: <code>{member_since}</code>\n"
+                f"• Added to bot: <code>{added_to_bot}</code>\n"
                 f"• Total queries: <code>{query_count}</code>\n\n"
                 f"🎯 <b>Learned Preferences</b>\n"
                 f"• Favorite metric: <code>{fav_metric}</code>\n"
