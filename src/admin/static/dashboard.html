@@ -229,7 +229,13 @@ const api={
         tools:(d=30)=>api.req('/analytics/tools?days='+d),
         errors:(d=30)=>api.req('/analytics/errors?days='+d),
     },
-    mon:{health:()=>api.req('/monitoring/health'),stats:()=>api.req('/monitoring/stats')},
+    mon:{
+        health:()=>api.req('/monitoring/health'),
+        stats:()=>api.req('/monitoring/stats'),
+        alerts:()=>api.req('/monitoring/alerts'),
+        resolveAlert:id=>api.req('/monitoring/alerts/'+id+'/resolve',{method:'POST'}),
+        usage:(d=30)=>api.req('/monitoring/usage?days='+d),
+    },
 };
 
 /* ── Auth Context ── */
@@ -339,13 +345,23 @@ function Pag({page,total,limit,onChange}){
    ══════════════════════════════════════════════════════════════ */
 function DashboardPage(){
     const[stats,setStats]=useState(null);const[convs,setConvs]=useState(null);const[fb,setFb]=useState(null);
+    const[alerts,setAlerts]=useState(null);const[usage,setUsage]=useState(null);
     const[ld,setLd]=useState(true);const[err,setErr]=useState('');
     const chartRef=useRef(null);const chartInst=useRef(null);
 
     useEffect(()=>{(async()=>{try{
-        const[s,c,f]=await Promise.all([api.mon.stats(),api.conv.list(1,8),api.analytics.feedback(30)]);
-        setStats(s);setConvs(c);setFb(f);
+        const[s,c,f,a,u]=await Promise.all([
+            api.mon.stats(),api.conv.list(1,8),api.analytics.feedback(30),
+            api.mon.alerts().catch(()=>({total:0,alerts:[]})),
+            api.mon.usage(30).catch(()=>null),
+        ]);
+        setStats(s);setConvs(c);setFb(f);setAlerts(a);setUsage(u);
     }catch(e){setErr(e.message)}finally{setLd(false)}})()},[]);
+
+    const resolveAlert=async id=>{
+        try{await api.mon.resolveAlert(id);setAlerts(a=>({total:a.total-1,alerts:a.alerts.filter(x=>x.id!==id)}))}
+        catch(e){setErr(e.message)}
+    };
 
     useEffect(()=>{
         if(!fb||!chartRef.current)return;
@@ -373,6 +389,44 @@ function DashboardPage(){
 
     return e('div',{className:'page'},
         err&&e('div',{className:'alert alert-err'},err),
+
+        /* Ops alerts banner (Item 9) */
+        alerts&&alerts.total>0&&e('div',{className:'card',style:{marginBottom:16,borderLeft:'4px solid #ef4444'}},
+            e('div',{className:'card-head'},
+                e('h3',null,'\u26a0\ufe0f  '+alerts.total+' unresolved alert'+(alerts.total===1?'':'s')),
+            ),
+            e('div',{className:'card-body'},
+                alerts.alerts.slice(0,5).map(a=>e('div',{key:a.id,style:{display:'flex',justifyContent:'space-between',gap:12,padding:'8px 0',borderBottom:'1px solid var(--border)',fontSize:12}},
+                    e('div',{style:{flex:1,minWidth:0}},
+                        e('div',{style:{color:'var(--tx)',fontWeight:600}},a.code),
+                        e('div',{style:{color:'var(--tx2)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},a.message),
+                        a.created_at&&e('div',{style:{color:'var(--tx3)',fontSize:10,marginTop:2}},fmtTime(a.created_at)),
+                    ),
+                    e('button',{onClick:()=>resolveAlert(a.id),style:{padding:'4px 10px',background:'transparent',border:'1px solid var(--border2)',color:'var(--tx2)',borderRadius:6,cursor:'pointer',fontSize:11}},'Dismiss')
+                ))
+            )
+        ),
+
+        /* Cost panel (Item 18) */
+        usage&&e('div',{className:'card',style:{marginBottom:16}},
+            e('div',{className:'card-head'},
+                e('h3',null,'API spend (last '+usage.days+' days)'),
+                e('span',{className:'count'},'$'+usage.total_estimated_usd.toFixed(2)+' est.'),
+            ),
+            e('div',{className:'card-body'},
+                usage.by_provider.length===0?e('div',{className:'empty'},e('div',{className:'ico'},'\u25ce'),e('h4',null,'No usage logged yet')):
+                e('table',{className:'tbl'},
+                    e('thead',null,e('tr',null,e('th',null,'Provider'),e('th',null,'Calls'),e('th',null,'In tokens'),e('th',null,'Out tokens'),e('th',null,'Est. USD'))),
+                    e('tbody',null,usage.by_provider.map(p=>e('tr',{key:p.provider},
+                        e('td',null,p.provider),
+                        e('td',null,p.calls.toLocaleString()),
+                        e('td',null,(p.input_tokens||0).toLocaleString()),
+                        e('td',null,(p.output_tokens||0).toLocaleString()),
+                        e('td',null,'$'+(p.estimated_usd_cents/100).toFixed(2)),
+                    )))
+                )
+            )
+        ),
 
         /* Stats cards */
         stats&&e('div',{className:'stats'},

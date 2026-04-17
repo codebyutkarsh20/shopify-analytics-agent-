@@ -716,6 +716,8 @@ class LLMService(ABC):
 
         try:
             result = await self.graphql_client.execute_shopifyql(query)
+            # Item 18: log Shopify call cost for the dashboard usage panel.
+            self._log_shopify_usage("shopifyql_analytics")
         except UserFacingError as exc:
             # Attempt the deterministic fallback to aggregate_orders for
             # simple date-range aggregate queries. If no match, re-raise.
@@ -791,6 +793,21 @@ class LLMService(ABC):
         import hashlib
         normalized = " ".join(query.split()).lower()
         return "shopifyql:" + hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+
+    def _log_shopify_usage(self, operation: str) -> None:
+        """Record the most recent Shopify throttle snapshot as a cost row."""
+        try:
+            ts = getattr(self.graphql_client, "_last_throttle_state", None)
+            if not ts:
+                return
+            self.db_ops.log_api_usage(
+                provider="shopify",
+                operation=operation,
+                shopify_query_cost=ts.get("actual_cost") or ts.get("requested_cost"),
+                shopify_available_after=ts.get("currently_available"),
+            )
+        except Exception as err:
+            logger.warning("Shopify usage log failed", error=str(err))
 
     def _resolve_cache_store_id(self) -> Optional[int]:
         """Find the ShopifyStore row for the configured shop_domain (cached)."""

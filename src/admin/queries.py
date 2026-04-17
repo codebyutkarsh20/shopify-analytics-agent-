@@ -31,6 +31,12 @@ class DashboardQueries:
     def __init__(self, db_ops: DatabaseOperations):
         self._db_ops = db_ops
 
+    @property
+    def db_ops(self) -> DatabaseOperations:
+        """Public accessor so monitoring routes can call ops/alerts/usage
+        methods on DatabaseOperations directly without duplicating SQL."""
+        return self._db_ops
+
     # -- helper -----------------------------------------------------------------
 
     def _session(self) -> SASession:

@@ -797,6 +797,34 @@ class MessageHandler:
             error_message=str(error),
         )
 
+        # Record operator alert for degraded-service errors so the admin
+        # dashboard surfaces them (Item 9). Dedup by error code is handled
+        # in db_ops.record_alert.
+        from src.utils.errors import ServiceDegradedError, UserFacingError
+        if isinstance(error, ServiceDegradedError):
+            try:
+                self.db_ops.record_alert(
+                    bucket=error.bucket,
+                    code=error.source or "unknown",
+                    message=error.cause or str(error),
+                    source=error.source,
+                    user_id=update.effective_user.id if update.effective_user else None,
+                )
+            except Exception as alert_err:
+                logger.warning("Failed to record ops alert", error=str(alert_err))
+        elif not isinstance(error, UserFacingError):
+            # Unexpected exception — also worth recording as an alert.
+            try:
+                self.db_ops.record_alert(
+                    bucket="service_degraded",
+                    code="unhandled_exception",
+                    message=f"{type(error).__name__}: {str(error)[:400]}",
+                    source=type(error).__name__,
+                    user_id=update.effective_user.id if update.effective_user else None,
+                )
+            except Exception as alert_err:
+                logger.warning("Failed to record ops alert", error=str(alert_err))
+
         try:
             error_msg = format_error_message(error)
             await update.message.reply_text(

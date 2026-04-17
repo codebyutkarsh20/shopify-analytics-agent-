@@ -97,6 +97,24 @@ class OpenAIService(LLMService):
             "OpenAI response received",
             finish_reason=response.choices[0].finish_reason if response.choices else "none",
         )
+
+        # Cost log (Item 18). OpenAI returns usage on the response; rates
+        # vary by model — GPT-4o baseline: in $2.50 / 1M, out $10.00 / 1M.
+        try:
+            usage = getattr(response, "usage", None)
+            in_tok = getattr(usage, "prompt_tokens", 0) or 0
+            out_tok = getattr(usage, "completion_tokens", 0) or 0
+            cents = (in_tok * 0.00025 + out_tok * 0.001)
+            self.db_ops.log_api_usage(
+                provider="openai",
+                operation="chat.completions.create",
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                estimated_usd_cents=cents,
+            )
+        except Exception as log_err:
+            logger.warning("API usage log failed", error=str(log_err))
+
         return response
 
     def _parse_response(self, response: Any) -> Tuple[str, List[ToolCall]]:
