@@ -614,15 +614,72 @@ class LLMService(ABC):
         return normalized
 
     async def _execute_shopifyql_tool(self, tool_input: Dict[str, Any]) -> str:
-        """Execute a ShopifyQL analytics query via Shopify's server-side engine."""
+        """Execute a ShopifyQL analytics query, with 24h cache."""
         query = tool_input.get("query", "").strip()
         if not query:
             return json.dumps({"error": "ShopifyQL query is empty"})
 
         logger.info("Executing ShopifyQL analytics", query=query[:200])
 
+        # Cache lookup. Key = sha1(normalized query). Store is resolved
+        # lazily from the configured shop_domain (single-tenant for now).
+        cache_key = self._shopifyql_cache_key(query)
+        store_id = self._resolve_cache_store_id()
+        if store_id is not None:
+            cached = self.db_ops.get_cache(store_id, cache_key)
+            if cached is not None:
+                logger.info("ShopifyQL cache hit", cache_key=cache_key)
+                return cached
+
         result = await self.graphql_client.execute_shopifyql(query)
-        return json.dumps(result, default=str, ensure_ascii=False)
+        result_json = json.dumps(result, default=str, ensure_ascii=False)
+
+        # Only cache successful results. Parse errors / schema mismatches
+        # return success=False; those shouldn't pin a bad response for 24h.
+        if store_id is not None and isinstance(result, dict) and result.get("success") is not False:
+            try:
+                self.db_ops.set_cache(store_id, cache_key, result_json, ttl_hours=24)
+            except Exception as cache_err:
+                logger.warning("Cache write failed", error=str(cache_err))
+
+        return result_json
+
+    @staticmethod
+    def _shopifyql_cache_key(query: str) -> str:
+        """Stable cache key for a ShopifyQL query (whitespace-normalized)."""
+        import hashlib
+        normalized = " ".join(query.split()).lower()
+        return "shopifyql:" + hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+
+    def _resolve_cache_store_id(self) -> Optional[int]:
+        """Find the ShopifyStore row for the configured shop_domain (cached)."""
+        cached = getattr(self, "_cached_store_id", None)
+        if cached is not None:
+            return cached if cached >= 0 else None
+        try:
+            domain = (self.settings.shopify.shop_domain or "").strip()
+            domain = domain.replace("https://", "").replace("http://", "").rstrip("/")
+            if not domain:
+                self._cached_store_id = -1
+                return None
+            # Find a store by domain across all users (single-tenant deployment).
+            from sqlalchemy import select
+            from src.database.models import ShopifyStore
+            session = self.db_ops.get_session()
+            try:
+                stmt = select(ShopifyStore).where(ShopifyStore.shop_domain == domain).limit(1)
+                store = session.execute(stmt).scalar_one_or_none()
+                if store is None:
+                    self._cached_store_id = -1
+                    return None
+                self._cached_store_id = store.id
+                return store.id
+            finally:
+                session.close()
+        except Exception as exc:
+            logger.warning("Cache store resolution failed", error=str(exc))
+            self._cached_store_id = -1
+            return None
 
     async def _execute_analytics_tool(self, tool_input: Dict[str, Any]) -> str:
         """Execute the shopify_analytics tool."""
