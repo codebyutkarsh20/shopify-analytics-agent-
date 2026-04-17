@@ -39,6 +39,82 @@ class ToolCall:
     input: Dict[str, Any]
 
 
+def _parse_simple_shopifyql_aggregate(query: str) -> Optional[Dict[str, Any]]:
+    """Parse a simple ShopifyQL aggregate query for fallback translation.
+
+    Returns a dict ``{metrics: [...], shopify_date_filter: str|None}`` on
+    match, else ``None``. Bails on anything with GROUP BY / HAVING /
+    ORDER BY / non-sales datasets so the caller doesn't produce a
+    misleading fallback result.
+
+    Supported shape::
+
+        FROM sales SHOW <metric>[, <metric>...] [SINCE <period>] [UNTIL <period>]
+
+    Supported metrics: net_sales, gross_sales, total_sales, orders.
+    Supported periods: -Nd, -Nm, today, yesterday.
+    """
+    import re
+    from datetime import datetime, timedelta, timezone
+
+    q = query.strip()
+    up = q.upper()
+
+    # Reject anything with aggregation-modifying clauses we can't mirror.
+    if any(kw in up for kw in (" GROUP BY ", " HAVING ", " COMPARE TO ", " ORDER BY ")):
+        return None
+
+    # Must be single-FROM against the sales dataset.
+    from_match = re.search(r"\bFROM\s+(\w+)", q, re.IGNORECASE)
+    if not from_match or from_match.group(1).lower() != "sales":
+        return None
+
+    # Extract SHOW metric list.
+    show_match = re.search(r"\bSHOW\s+([\w,\s]+?)(?=\s+FROM|\s+WHERE|\s+SINCE|\s+UNTIL|$)", q, re.IGNORECASE)
+    if not show_match:
+        return None
+    metrics = [m.strip().lower() for m in show_match.group(1).split(",") if m.strip()]
+    supported = {"net_sales", "gross_sales", "total_sales", "orders"}
+    if not metrics or any(m not in supported for m in metrics):
+        return None
+
+    def _period_to_utc(period: str) -> Optional[datetime]:
+        p = period.strip().lower()
+        now = datetime.now(timezone.utc)
+        rel = re.fullmatch(r"-(\d+)d", p)
+        if rel:
+            return now - timedelta(days=int(rel.group(1)))
+        relm = re.fullmatch(r"-(\d+)m", p)
+        if relm:
+            return now - timedelta(days=30 * int(relm.group(1)))
+        if p == "today":
+            return now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if p == "yesterday":
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+            return start
+        return None
+
+    since_match = re.search(r"\bSINCE\s+(\S+)", q, re.IGNORECASE)
+    until_match = re.search(r"\bUNTIL\s+(\S+)", q, re.IGNORECASE)
+
+    filter_parts = []
+    if since_match:
+        since_dt = _period_to_utc(since_match.group(1))
+        if since_dt is None:
+            return None
+        filter_parts.append(f"created_at:>={since_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+    if until_match:
+        until_dt = _period_to_utc(until_match.group(1))
+        if until_dt is None:
+            return None
+        filter_parts.append(f"created_at:<{until_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+
+    return {
+        "metrics": metrics,
+        "shopify_date_filter": " AND ".join(filter_parts) if filter_parts else None,
+    }
+
+
 class LLMService(ABC):
     """Abstract base class for LLM service providers.
 
@@ -614,7 +690,14 @@ class LLMService(ABC):
         return normalized
 
     async def _execute_shopifyql_tool(self, tool_input: Dict[str, Any]) -> str:
-        """Execute a ShopifyQL analytics query, with 24h cache."""
+        """Execute a ShopifyQL analytics query, with 24h cache.
+
+        If Shopify throttles the ShopifyQL endpoint (ServiceBusyError) and
+        the query matches a simple aggregate pattern, we transparently fall
+        back to aggregate_orders on the stable Admin GraphQL path before
+        propagating (Item 8). Complex queries with GROUP BY or non-sales
+        datasets can't be re-expressed and will propagate as-is.
+        """
         query = tool_input.get("query", "").strip()
         if not query:
             return json.dumps({"error": "ShopifyQL query is empty"})
@@ -631,7 +714,26 @@ class LLMService(ABC):
                 logger.info("ShopifyQL cache hit", cache_key=cache_key)
                 return cached
 
-        result = await self.graphql_client.execute_shopifyql(query)
+        try:
+            result = await self.graphql_client.execute_shopifyql(query)
+        except UserFacingError as exc:
+            # Attempt the deterministic fallback to aggregate_orders for
+            # simple date-range aggregate queries. If no match, re-raise.
+            fallback = await self._try_aggregate_fallback(query)
+            if fallback is None:
+                raise
+            logger.info(
+                "ShopifyQL fell back to aggregate_orders",
+                original_source=getattr(exc, "source", ""),
+            )
+            result_json = json.dumps(fallback, default=str, ensure_ascii=False)
+            if store_id is not None:
+                try:
+                    self.db_ops.set_cache(store_id, cache_key, result_json, ttl_hours=24)
+                except Exception as cache_err:
+                    logger.warning("Cache write failed", error=str(cache_err))
+            return result_json
+
         result_json = json.dumps(result, default=str, ensure_ascii=False)
 
         # Only cache successful results. Parse errors / schema mismatches
@@ -643,6 +745,45 @@ class LLMService(ABC):
                 logger.warning("Cache write failed", error=str(cache_err))
 
         return result_json
+
+    async def _try_aggregate_fallback(self, query: str) -> Optional[Dict[str, Any]]:
+        """Deterministic fallback from ShopifyQL to aggregate_orders.
+
+        Matches simple patterns:
+            FROM sales SHOW <metrics> [SINCE <period>] [UNTIL <period>]
+        without GROUP BY. Supported metrics: net_sales, gross_sales, orders,
+        total_sales. Supported SINCE periods: -Nd, -Nm, today, yesterday.
+        Returns a ShopifyQL-shaped response dict on success, or None if the
+        query can't be translated.
+        """
+        parsed = _parse_simple_shopifyql_aggregate(query)
+        if parsed is None:
+            return None
+        metrics = parsed["metrics"]
+        date_filter = parsed.get("shopify_date_filter")  # e.g. "created_at:>=2026-04-10T00:00:00Z"
+        try:
+            agg = await self.graphql_client.aggregate_orders(query=date_filter)
+        except UserFacingError:
+            # Stable endpoint is also busy/degraded — no point pretending.
+            return None
+
+        metric_map = {
+            "net_sales": agg.get("net_revenue"),
+            "gross_sales": agg.get("total_revenue"),
+            "total_sales": agg.get("total_revenue"),
+            "orders": agg.get("total_orders"),
+        }
+        columns = [{"name": m, "dataType": "number", "displayName": m.replace("_", " ").title()}
+                   for m in metrics if m in metric_map]
+        if not columns:
+            return None
+        row = [metric_map[c["name"]] for c in columns]
+        return {
+            "success": True,
+            "columns": columns,
+            "rows": [row],
+            "_fallback": "aggregate_orders",  # internal-only marker for logging
+        }
 
     @staticmethod
     def _shopifyql_cache_key(query: str) -> str:
