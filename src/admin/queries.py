@@ -315,6 +315,8 @@ class DashboardQueries:
         channel: str | None = None,
         date_from: datetime | None = None,
         date_to: datetime | None = None,
+        search: str | None = None,
+        min_score: float | None = None,
     ) -> tuple[list[dict], int]:
         with self._session() as s:
             filters = []
@@ -328,6 +330,15 @@ class DashboardQueries:
                 filters.append(Conversation.created_at >= date_from)
             if date_to:
                 filters.append(Conversation.created_at <= date_to)
+            if search:
+                # Case-insensitive substring match across user question + bot response.
+                pattern = f"%{search}%"
+                filters.append(
+                    Conversation.message.ilike(pattern)
+                    | Conversation.response.ilike(pattern)
+                )
+            if min_score is not None:
+                filters.append(Conversation.response_quality_score >= min_score)
 
             where = and_(*filters) if filters else True
 

@@ -570,8 +570,15 @@ function ConversationsPage(){
 
         /* Filters */
         e('div',{className:'filters'},
+            e('div',{className:'flt',style:{flex:'1 1 260px'}},e('label',null,'Search'),e('input',{type:'text',placeholder:'Search question + response\u2026',value:filters.search||'',onChange:v=>setF('search',v.target.value)})),
             e('div',{className:'flt'},e('label',null,'Channel'),e('select',{value:filters.channel||'',onChange:v=>setF('channel',v.target.value)},e('option',{value:''},'All'),e('option',{value:'telegram'},'Telegram'),e('option',{value:'whatsapp'},'WhatsApp'))),
             e('div',{className:'flt'},e('label',null,'Query Type'),e('input',{type:'text',placeholder:'e.g. sales',value:filters.query_type||'',onChange:v=>setF('query_type',v.target.value)})),
+            e('div',{className:'flt'},e('label',null,'Min score'),e('select',{value:filters.min_score||'',onChange:v=>setF('min_score',v.target.value)},
+                e('option',{value:''},'Any'),
+                e('option',{value:'0.5'},'\u2265 +0.5 (good)'),
+                e('option',{value:'0'},'\u2265 0 (neutral+)'),
+                e('option',{value:'-0.5'},'\u2265 -0.5 (mixed)'),
+            )),
             e('div',{className:'flt'},e('label',null,'From'),e('input',{type:'date',value:filters.date_from||'',onChange:v=>setF('date_from',v.target.value)})),
             e('div',{className:'flt'},e('label',null,'To'),e('input',{type:'date',value:filters.date_to||'',onChange:v=>setF('date_to',v.target.value)})),
             e('button',{className:'btn btn-ghost btn-sm',onClick:()=>{setFilters({});setPage(1)}},'\u21BA Clear'),
@@ -630,12 +637,8 @@ function ConversationsPage(){
                         ),
                     ),
 
-                    /* Tool calls */
-                    sel.tool_calls_json&&e('div',{style:{marginBottom:16}},
-                        e('div',{className:'df-label'},'Tool Calls'),
-                        e('pre',{style:{background:'var(--bg)',padding:12,borderRadius:6,fontSize:11,color:'var(--cyan)',overflowX:'auto',border:'1px solid var(--border)'}},
-                            typeof sel.tool_calls_json==='string'?sel.tool_calls_json:JSON.stringify(sel.tool_calls_json,null,2))
-                    ),
+                    /* Tool calls — structured inspector */
+                    sel.tool_calls_json&&e(ToolCallsInspector,{raw:sel.tool_calls_json}),
 
                     /* Quality score + multi-factor breakdown */
                     sel.response_quality_score!=null&&e('div',{style:{marginBottom:16}},
@@ -661,6 +664,45 @@ function ConversationsPage(){
             )
         )
     )
+}
+
+/* ── ToolCallsInspector: structured per-call view ── */
+function ToolCallsInspector({raw}){
+    const calls=(()=>{
+        if(!raw)return[];
+        if(Array.isArray(raw))return raw;
+        if(typeof raw==='string'){try{const p=JSON.parse(raw);return Array.isArray(p)?p:[]}catch(_){return[]}}
+        return[];
+    })();
+    if(calls.length===0)return null;
+
+    const totalMs=calls.reduce((a,c)=>a+(c.time_ms||0),0);
+    const successCount=calls.filter(c=>c.success!==false).length;
+
+    return e('div',{style:{marginBottom:16}},
+        e('div',{className:'df-label',style:{display:'flex',justifyContent:'space-between',alignItems:'center'}},
+            e('span',null,'Tool Calls ('+calls.length+')'),
+            e('span',{style:{fontSize:11,color:'var(--tx3)',textTransform:'none',letterSpacing:'normal'}},
+                successCount+'/'+calls.length+' succeeded \u00b7 '+totalMs+'ms total')
+        ),
+        e('div',{style:{display:'flex',flexDirection:'column',gap:8}},
+            calls.map((c,i)=>{
+                const ok=c.success!==false;
+                const q=c.params?.query||c.input?.query||'';
+                return e('div',{key:i,style:{padding:10,border:'1px solid var(--border)',borderLeft:'3px solid '+(ok?'#10b981':'#ef4444'),borderRadius:6,background:'var(--bg)'}},
+                    e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}},
+                        e('div',null,
+                            e('span',{style:{fontWeight:700,fontSize:12,color:'var(--tx)'}},c.tool||c.name||'unknown'),
+                            c.time_ms!=null&&e('span',{style:{marginLeft:8,fontSize:11,color:'var(--tx3)'}},c.time_ms+'ms'),
+                        ),
+                        e('span',{className:'badge '+(ok?'badge-ok':'badge-err'),style:{fontSize:10}},ok?'OK':'FAIL')
+                    ),
+                    q&&e('pre',{style:{background:'var(--bg2)',padding:8,borderRadius:4,fontSize:11,color:'var(--cyan)',overflowX:'auto',margin:0,whiteSpace:'pre-wrap',wordBreak:'break-word'}},q),
+                    c.error&&e('div',{style:{marginTop:6,padding:8,background:'rgba(239,68,68,.08)',border:'1px solid rgba(239,68,68,.2)',borderRadius:4,fontSize:11,color:'#fca5a5'}},c.error)
+                );
+            })
+        )
+    );
 }
 
 /* ── InlineChart: renders chart params as a Chart.js canvas ── */
@@ -853,28 +895,44 @@ function SessionsPage(){
             e('button',{className:'btn btn-ghost btn-sm',onClick:()=>setSel(null),style:{marginBottom:16}},'\u2190 Back to Sessions'),
             selLd?e('div',{className:'loading'},e('div',{className:'spin'})):
             sel&&e('div',null,
-                /* Session header */
-                e('div',{className:'card'},
-                    e('div',{className:'card-head'},
-                        e('h3',null,'Session #'+sel.id+' — '+(sel.user_display_name||'User #'+sel.user_id)),
-                        e('div',{style:{display:'flex',gap:8,alignItems:'center'}},
-                            chBadge(sel.channel_type),
-                            sel.primary_intent&&e('span',{className:'badge badge-q'},sel.primary_intent),
-                            e('span',{style:{fontSize:12,color:'var(--tx2)'}},sel.message_count+' messages'),
-                        )
-                    ),
-                    e('div',{className:'card-body'},
-                        e('div',{className:'grid3'},
-                            e('div',{className:'df'},e('div',{className:'df-label'},'Started'),e('div',{className:'df-val'},fmtTime(sel.started_at))),
-                            e('div',{className:'df'},e('div',{className:'df-label'},'Last Message'),e('div',{className:'df-val'},fmtTime(sel.last_message_at))),
-                            e('div',{className:'df'},e('div',{className:'df-label'},'Ended'),e('div',{className:'df-val'},sel.ended_at?fmtTime(sel.ended_at):e('span',{className:'badge badge-ok'},'Active'))),
+                /* Session header with duration + avg quality (Item: session summary) */
+                (()=>{
+                    const durationText=(()=>{
+                        if(!sel.started_at||!sel.last_message_at)return '—';
+                        const mins=Math.round((new Date(sel.last_message_at)-new Date(sel.started_at))/60000);
+                        if(mins<1)return '<1m';
+                        if(mins<60)return mins+'m';
+                        return Math.floor(mins/60)+'h '+(mins%60)+'m';
+                    })();
+                    const scores=(sel.conversations||[]).map(c=>c.response_quality_score).filter(s=>s!=null);
+                    const avgScore=scores.length?(scores.reduce((a,b)=>a+b,0)/scores.length):null;
+                    return e('div',{className:'card'},
+                        e('div',{className:'card-head'},
+                            e('h3',null,'Session #'+sel.id+' \u2014 '+(sel.user_display_name||'User #'+sel.user_id)),
+                            e('div',{style:{display:'flex',gap:8,alignItems:'center'}},
+                                chBadge(sel.channel_type),
+                                sel.primary_intent&&e('span',{className:'badge badge-q'},sel.primary_intent),
+                            )
                         ),
-                        sel.session_summary&&e('div',{style:{marginTop:12}},
-                            e('div',{className:'df-label'},'Session Summary'),
-                            e('div',{className:'df-val md-content',style:{color:'var(--tx2)'},dangerouslySetInnerHTML:{__html:renderMd(sel.session_summary)}})
+                        e('div',{className:'card-body'},
+                            e('div',{className:'stats',style:{marginBottom:12}},
+                                e('div',{className:'stat'},e('div',{className:'stat-label'},'Messages'),e('div',{className:'stat-val'},sel.message_count)),
+                                e('div',{className:'stat cyan'},e('div',{className:'stat-label'},'Duration'),e('div',{className:'stat-val'},durationText)),
+                                e('div',{className:'stat green'},e('div',{className:'stat-label'},'Avg quality'),e('div',{className:'stat-val'},avgScore==null?'\u2014':avgScore.toFixed(2)),scores.length>0&&e('div',{className:'stat-sub'},'from '+scores.length+' scored')),
+                                e('div',{className:'stat'},e('div',{className:'stat-label'},'State'),e('div',{className:'stat-val',style:{fontSize:14}},sel.ended_at?'Ended':'Active')),
+                            ),
+                            e('div',{className:'grid3'},
+                                e('div',{className:'df'},e('div',{className:'df-label'},'Started'),e('div',{className:'df-val'},fmtTime(sel.started_at))),
+                                e('div',{className:'df'},e('div',{className:'df-label'},'Last Message'),e('div',{className:'df-val'},fmtTime(sel.last_message_at))),
+                                e('div',{className:'df'},e('div',{className:'df-label'},'Ended'),e('div',{className:'df-val'},sel.ended_at?fmtTime(sel.ended_at):e('span',{className:'badge badge-ok'},'Active'))),
+                            ),
+                            sel.session_summary&&e('div',{style:{marginTop:12}},
+                                e('div',{className:'df-label'},'Session Summary'),
+                                e('div',{className:'df-val md-content',style:{color:'var(--tx2)'},dangerouslySetInnerHTML:{__html:renderMd(sel.session_summary)}})
+                            )
                         )
-                    )
-                ),
+                    );
+                })(),
 
                 /* Chat thread */
                 e('div',{className:'card',style:{marginTop:16}},
