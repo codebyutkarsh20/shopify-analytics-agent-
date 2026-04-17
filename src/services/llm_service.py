@@ -18,7 +18,6 @@ from src.config.settings import Settings
 from src.database.operations import DatabaseOperations
 from src.learning.context_builder import ContextBuilder
 from src.learning.template_manager import TemplateManager
-from src.learning.recovery_manager import RecoveryManager
 from src.services.chart_generator import ChartGenerator
 from src.services.shopify_graphql import ShopifyGraphQLClient
 from src.utils.logger import get_logger
@@ -57,7 +56,6 @@ class LLMService(ABC):
         context_builder: Optional[ContextBuilder] = None,
         graphql_client: Optional[ShopifyGraphQLClient] = None,
         template_manager: Optional[TemplateManager] = None,
-        recovery_manager: Optional[RecoveryManager] = None,
         chart_generator: Optional[ChartGenerator] = None,
     ):
         self.settings = settings
@@ -65,7 +63,6 @@ class LLMService(ABC):
         self.context_builder = context_builder
         self.graphql_client = graphql_client
         self.template_manager = template_manager
-        self.recovery_manager = recovery_manager
         self.chart_generator = chart_generator
 
         # Track tool calls per message for learning
@@ -315,15 +312,6 @@ class LLMService(ABC):
                             except Exception as tmpl_err:
                                 logger.warning("Template recording failed", error=str(tmpl_err))
 
-                        # Recovery recording
-                        if self.recovery_manager:
-                            try:
-                                self.recovery_manager.record_recovery(
-                                    session_key, tc.name, tc.input,
-                                )
-                            except Exception as rec_err:
-                                logger.warning("Recovery recording failed", error=str(rec_err))
-
                     except Exception as tool_err:
                         error_str = str(tool_err)
                         logger.warning(
@@ -339,8 +327,9 @@ class LLMService(ABC):
                             await asyncio.sleep(3)
                             error_content = json.dumps({
                                 "error": error_str,
-                                "hint": "Store API rate limit hit. Wait a moment then retry the SAME query. "
-                                        "Do NOT tell the user there is an auth problem — this is temporary.",
+                                "hint": "The data source is temporarily rate-limited. "
+                                        "Retry the same query once. If it still fails, stop calling tools "
+                                        "and tell the user the service is temporarily busy and to try again in about a minute.",
                             })
                         else:
                             error_content = json.dumps({"error": error_str})
@@ -358,17 +347,6 @@ class LLMService(ABC):
                             "success": False,
                             "error": str(tool_err),
                         })
-
-                        # Error recording for recovery learning
-                        if self.recovery_manager:
-                            try:
-                                error_type = self._classify_error(str(tool_err), tc.name)
-                                self.recovery_manager.record_error(
-                                    session_key, tc.name, tc.input,
-                                    error_type, str(tool_err),
-                                )
-                            except Exception as rec_err:
-                                logger.warning("Error recording failed", error=str(rec_err))
 
                         # Template failure recording
                         if self.template_manager and intent:

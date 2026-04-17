@@ -20,10 +20,7 @@ COPY requirements.txt .
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Install PyTorch CPU-only FIRST (avoids pulling ~3.5GB of NVIDIA CUDA libraries)
-# The server has no GPU — CPU inference is all we need for sentence-transformers
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu && \
     pip install --no-cache-dir -r requirements.txt
 
 
@@ -63,8 +60,7 @@ USER botuser
 EXPOSE 8080
 
 # Health check: hit the actual WhatsApp webhook /health endpoint
-# start-period=60s gives sentence-transformers model time to load
-HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=5)" || exit 1
 
 # Default command
