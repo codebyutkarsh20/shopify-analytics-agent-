@@ -297,7 +297,13 @@ class MessageHandler:
             typing_active = True
 
             async def _keep_typing():
-                """Send typing indicator every 4 seconds until processing completes."""
+                """Send typing indicator every 4 seconds, and a visible
+                'Still working…' note at 15s so the user doesn't think
+                the bot is frozen after Telegram stops animating the
+                typing dots (which it does after ~10s).
+                """
+                elapsed = 0.0
+                still_working_sent = False
                 while typing_active:
                     try:
                         await context.bot.send_chat_action(
@@ -306,7 +312,17 @@ class MessageHandler:
                         )
                     except Exception:
                         pass  # Non-critical — don't break processing
+                    if not still_working_sent and elapsed >= 15:
+                        try:
+                            await context.bot.send_message(
+                                chat_id=update.effective_chat.id,
+                                text="⏳ Still working on that — pulling the numbers now.",
+                            )
+                        except Exception:
+                            pass
+                        still_working_sent = True
                     await asyncio.sleep(4)
+                    elapsed += 4
 
             typing_task = asyncio.create_task(_keep_typing())
 
@@ -346,6 +362,17 @@ class MessageHandler:
             # Step 8: Format & send response (with charts if any)
             logger.debug("Sending response", user_id=user.id)
             chart_files = getattr(self.claude_service, "last_chart_files", [])
+            # If this message started a fresh session (previous one timed
+            # out / topic changed), tell the user so they know prior
+            # context was cleared (Item 10 UX polish).
+            if session is not None and getattr(session, "_session_boundary", False):
+                try:
+                    await update.message.reply_text(
+                        "🔄 <i>Starting a fresh conversation — earlier context cleared.</i>",
+                        parse_mode="HTML",
+                    )
+                except Exception:
+                    pass
             await self._send_message_split(update, response, chart_files=chart_files)
 
             # Step 9: Save conversation (with session_id, channel_type, tool_calls)
