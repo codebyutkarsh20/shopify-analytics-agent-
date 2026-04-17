@@ -20,6 +20,7 @@ from src.learning.context_builder import ContextBuilder
 from src.learning.template_manager import TemplateManager
 from src.services.chart_generator import ChartGenerator
 from src.services.shopify_graphql import ShopifyGraphQLClient
+from src.utils.errors import UserFacingError
 from src.utils.logger import get_logger
 from src.utils.timezone import now_ist, IST
 from src.services.tools.shopify_analytics import ShopifyAnalyticsTool
@@ -311,6 +312,18 @@ class LLMService(ABC):
                                 )
                             except Exception as tmpl_err:
                                 logger.warning("Template recording failed", error=str(tmpl_err))
+
+                    except UserFacingError:
+                        # Typed user-facing errors bypass the LLM retry loop.
+                        # The handler catches them and renders the matching
+                        # template (Service busy, etc.). Item 8 will add
+                        # deterministic tool fallback before this propagation.
+                        self.last_tool_calls.append({
+                            "tool": tc.name,
+                            "params": tc.input,
+                            "success": False,
+                        })
+                        raise
 
                     except Exception as tool_err:
                         error_str = str(tool_err)

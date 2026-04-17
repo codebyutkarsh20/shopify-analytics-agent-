@@ -18,6 +18,7 @@ import httpx
 import pytz
 
 from src.config.settings import Settings
+from src.utils.errors import ServiceBusyError, ServiceDegradedError
 from src.utils.logger import get_logger
 from src.utils.timezone import IST
 
@@ -154,6 +155,14 @@ class ShopifyGraphQLClient:
             headers=self.headers,
             json=payload,
         )
+        if response.status_code == 429:
+            retry_after = int(response.headers.get("Retry-After", "60") or 60)
+            raise ServiceBusyError(retry_after=retry_after, source="shopify_http_429")
+        if response.status_code in (401, 403):
+            raise ServiceDegradedError(
+                source="shopify_auth",
+                cause=f"HTTP {response.status_code} from Admin GraphQL",
+            )
         response.raise_for_status()
         data = response.json()
 
@@ -162,6 +171,14 @@ class ShopifyGraphQLClient:
                     e.get("message", str(e)) for e in data["errors"]
                 ]
                 logger.error("GraphQL errors", errors=error_messages)
+                joined = "; ".join(error_messages).lower()
+                if "throttled" in joined or "rate limit" in joined:
+                    raise ServiceBusyError(retry_after=60, source="shopify_graphql_throttle")
+                if "unauthorized" in joined or "access denied" in joined:
+                    raise ServiceDegradedError(
+                        source="shopify_auth",
+                        cause="; ".join(error_messages),
+                    )
                 raise ValueError(f"GraphQL errors: {'; '.join(error_messages)}")
 
         result = data.get("data", {})
@@ -734,6 +751,14 @@ class ShopifyGraphQLClient:
             headers=self.headers,
             json=payload,
         )
+        if response.status_code == 429:
+            retry_after = int(response.headers.get("Retry-After", "60") or 60)
+            raise ServiceBusyError(retry_after=retry_after, source="shopifyql_http_429")
+        if response.status_code in (401, 403):
+            raise ServiceDegradedError(
+                source="shopify_auth",
+                cause=f"HTTP {response.status_code} from ShopifyQL endpoint",
+            )
         response.raise_for_status()
         resp_json = response.json()
 
@@ -741,6 +766,13 @@ class ShopifyGraphQLClient:
         if "errors" in resp_json:
             error_msgs = [e.get("message", str(e)) for e in resp_json["errors"]]
             logger.error("ShopifyQL GraphQL errors", errors=error_msgs)
+            joined = "; ".join(error_msgs).lower()
+            if "rate limit" in joined or "throttle" in joined or "429" in joined:
+                # Retry-after is refined by Item 4 using extensions.cost;
+                # default to 60s until that lands.
+                raise ServiceBusyError(retry_after=60, source="shopifyql_throttle")
+            if "unauthorized" in joined or "access denied" in joined or "401" in joined:
+                raise ServiceDegradedError(source="shopify_auth", cause="; ".join(error_msgs))
             raise Exception(f"ShopifyQL API error: {'; '.join(error_msgs)}")
 
         data = resp_json.get("data", {})

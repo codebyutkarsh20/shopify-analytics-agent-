@@ -3,9 +3,11 @@
 import json
 from typing import Any, Dict, List, Tuple
 
+import openai as openai_pkg
 from openai import OpenAI
 
 from src.services.llm_service import LLMService, ToolCall
+from src.utils.errors import ServiceBusyError, ServiceDegradedError
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -77,7 +79,19 @@ class OpenAIService(LLMService):
         if tools:
             kwargs["tools"] = tools
 
-        response = self.client.chat.completions.create(**kwargs)
+        try:
+            response = self.client.chat.completions.create(**kwargs)
+        except openai_pkg.RateLimitError as exc:
+            raise ServiceBusyError(retry_after=60, source="llm_throttle") from exc
+        except openai_pkg.AuthenticationError as exc:
+            raise ServiceDegradedError(source="llm_auth", cause=str(exc)) from exc
+        except openai_pkg.BadRequestError as exc:
+            msg = str(exc).lower()
+            if "quota" in msg or "billing" in msg or "insufficient" in msg:
+                raise ServiceDegradedError(source="llm_credits", cause=str(exc)) from exc
+            raise
+        except openai_pkg.APIStatusError as exc:
+            raise ServiceDegradedError(source="llm_api", cause=str(exc)) from exc
 
         logger.debug(
             "OpenAI response received",
