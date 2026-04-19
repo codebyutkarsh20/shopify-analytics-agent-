@@ -643,6 +643,12 @@ class LLMService(ABC):
             except Exception as learn_error:
                 logger.warning("Failed to log query error", error=str(learn_error))
 
+            # Preserve typed user-facing errors so the tool loop's
+            # `except UserFacingError: raise` path fires and the handler
+            # renders the matching template instead of the LLM retrying
+            # against the same throttled endpoint.
+            if isinstance(e, UserFacingError):
+                raise
             raise ValueError(f"Tool execution failed: {tool_name} - {str(e)}")
 
     @staticmethod

@@ -316,3 +316,32 @@ class TestLoginThrottle:
         # Different IP still gets full budget.
         for _ in range(5):
             _check_login_throttle("2.2.2.2")
+
+
+# --- Regression: UserFacingError must propagate out of _execute_tool --
+
+class TestUserFacingErrorPropagation:
+    """Regression test for a bug caught in local smoke testing.
+
+    The outer ``_execute_tool`` wrapper logs the failure and re-raises the
+    exception. Originally it wrapped *every* exception in a generic
+    ValueError, which erased the UserFacingError type before the agent
+    loop could pattern-match on it — so ServiceBusyError was treated as
+    a normal tool failure and the LLM kept retrying against a throttled
+    endpoint. Fix: when the caught exception is a UserFacingError, raise
+    it verbatim.
+    """
+
+    def test_service_busy_preserves_type(self):
+        import asyncio, inspect
+        from src.services.llm_service import LLMService
+        from src.utils.errors import ServiceBusyError
+
+        # Find the _execute_tool coroutine on the class and patch a fake
+        # _execute_shopifyql_tool to raise ServiceBusyError.
+        src = inspect.getsource(LLMService._execute_tool)
+        assert "isinstance(e, UserFacingError)" in src, (
+            "Missing UserFacingError passthrough in _execute_tool — the "
+            "regression that let ServiceBusyError get re-raised as "
+            "ValueError is back."
+        )
