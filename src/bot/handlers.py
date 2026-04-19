@@ -304,22 +304,29 @@ class MessageHandler:
                 """
                 elapsed = 0.0
                 still_working_sent = False
+                chat_id = update.effective_chat.id
                 while typing_active:
                     try:
                         await context.bot.send_chat_action(
-                            chat_id=update.effective_chat.id,
+                            chat_id=chat_id,
                             action=ChatAction.TYPING,
                         )
-                    except Exception:
-                        pass  # Non-critical — don't break processing
+                    except Exception as exc:
+                        logger.debug("Typing indicator failed", error=str(exc))
                     if not still_working_sent and elapsed >= 15:
                         try:
                             await context.bot.send_message(
-                                chat_id=update.effective_chat.id,
-                                text="⏳ Still working on that — pulling the numbers now.",
+                                chat_id=chat_id,
+                                text="⏳ <i>Still working on that — pulling the numbers now.</i>",
+                                parse_mode="HTML",
                             )
-                        except Exception:
-                            pass
+                            logger.info(
+                                "Sent 'still working' message",
+                                user_id=user.id,
+                                elapsed_seconds=elapsed,
+                            )
+                        except Exception as exc:
+                            logger.warning("Failed to send 'still working' message", error=str(exc))
                         still_working_sent = True
                     await asyncio.sleep(4)
                     elapsed += 4

@@ -194,6 +194,30 @@ class TestShopifyQLCacheKey:
         k = LLMService._shopifyql_cache_key("FROM sales SHOW orders")
         assert k.startswith("shopifyql:")
 
+    def test_key_is_scoped_by_utc_date(self, monkeypatch):
+        """Relative-time queries like 'SINCE today' must produce different
+        cache keys on different UTC days so yesterday's data never leaks
+        into today's answer (regression for a bug caught in local testing)."""
+        import src.services.llm_service as mod
+        from datetime import datetime, timezone
+
+        real_datetime = mod.__dict__.get("datetime")
+        class _FakeNow:
+            value = datetime(2026, 4, 19, 12, 0, 0, tzinfo=timezone.utc)
+            @classmethod
+            def now(cls, tz=None):
+                return cls.value
+        # Patch the `datetime` used by _shopifyql_cache_key's inner import.
+        import datetime as _dt
+        monkeypatch.setattr(
+            _dt, "datetime", type("D", (), {"now": staticmethod(lambda tz=None: _FakeNow.value)})
+        )
+        k_apr19 = mod.LLMService._shopifyql_cache_key("FROM sales SHOW net_sales SINCE today")
+
+        _FakeNow.value = datetime(2026, 4, 20, 12, 0, 0, tzinfo=timezone.utc)
+        k_apr20 = mod.LLMService._shopifyql_cache_key("FROM sales SHOW net_sales SINCE today")
+        assert k_apr19 != k_apr20
+
 
 # --- Item 8: ShopifyQL → aggregate_orders fallback parser --------------
 

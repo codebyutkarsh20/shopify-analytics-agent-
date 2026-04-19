@@ -795,10 +795,20 @@ class LLMService(ABC):
 
     @staticmethod
     def _shopifyql_cache_key(query: str) -> str:
-        """Stable cache key for a ShopifyQL query (whitespace-normalized)."""
+        """Stable cache key for a ShopifyQL query.
+
+        Includes the current UTC date so queries with relative time terms
+        ('today', 'yesterday', '-7d', 'this_month') don't return stale
+        results from a previous day. A query issued on day N is scoped to
+        day N regardless of its time literals — absolute-date queries
+        still cache across a day since the actual text matches.
+        """
         import hashlib
+        from datetime import datetime, timezone
         normalized = " ".join(query.split()).lower()
-        return "shopifyql:" + hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+        today_utc = datetime.now(timezone.utc).strftime("%Y%m%d")
+        scoped = f"{today_utc}|{normalized}"
+        return "shopifyql:" + hashlib.sha1(scoped.encode("utf-8")).hexdigest()[:16]
 
     def _log_shopify_usage(self, operation: str) -> None:
         """Record the most recent Shopify throttle snapshot as a cost row."""
