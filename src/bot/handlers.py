@@ -297,16 +297,39 @@ class MessageHandler:
             typing_active = True
 
             async def _keep_typing():
-                """Send typing indicator every 4 seconds until processing completes."""
+                """Send typing indicator every 4 seconds, and a visible
+                'Still working…' note at 15s so the user doesn't think
+                the bot is frozen after Telegram stops animating the
+                typing dots (which it does after ~10s).
+                """
+                elapsed = 0.0
+                still_working_sent = False
+                chat_id = update.effective_chat.id
                 while typing_active:
                     try:
                         await context.bot.send_chat_action(
-                            chat_id=update.effective_chat.id,
+                            chat_id=chat_id,
                             action=ChatAction.TYPING,
                         )
-                    except Exception:
-                        pass  # Non-critical — don't break processing
+                    except Exception as exc:
+                        logger.debug("Typing indicator failed", error=str(exc))
+                    if not still_working_sent and elapsed >= 15:
+                        try:
+                            await context.bot.send_message(
+                                chat_id=chat_id,
+                                text="⏳ <i>Still working on that — pulling the numbers now.</i>",
+                                parse_mode="HTML",
+                            )
+                            logger.info(
+                                "Sent 'still working' message",
+                                user_id=user.id,
+                                elapsed_seconds=elapsed,
+                            )
+                        except Exception as exc:
+                            logger.warning("Failed to send 'still working' message", error=str(exc))
+                        still_working_sent = True
                     await asyncio.sleep(4)
+                    elapsed += 4
 
             typing_task = asyncio.create_task(_keep_typing())
 
@@ -346,6 +369,17 @@ class MessageHandler:
             # Step 8: Format & send response (with charts if any)
             logger.debug("Sending response", user_id=user.id)
             chart_files = getattr(self.claude_service, "last_chart_files", [])
+            # If this message started a fresh session (previous one timed
+            # out / topic changed), tell the user so they know prior
+            # context was cleared (Item 10 UX polish).
+            if session is not None and getattr(session, "_session_boundary", False):
+                try:
+                    await update.message.reply_text(
+                        "🔄 <i>Starting a fresh conversation — earlier context cleared.</i>",
+                        parse_mode="HTML",
+                    )
+                except Exception:
+                    pass
             await self._send_message_split(update, response, chart_files=chart_files)
 
             # Step 9: Save conversation (with session_id, channel_type, tool_calls)
@@ -769,6 +803,34 @@ class MessageHandler:
             error_type=type(error).__name__,
             error_message=str(error),
         )
+
+        # Record operator alert for degraded-service errors so the admin
+        # dashboard surfaces them (Item 9). Dedup by error code is handled
+        # in db_ops.record_alert.
+        from src.utils.errors import ServiceDegradedError, UserFacingError
+        if isinstance(error, ServiceDegradedError):
+            try:
+                self.db_ops.record_alert(
+                    bucket=error.bucket,
+                    code=error.source or "unknown",
+                    message=error.cause or str(error),
+                    source=error.source,
+                    user_id=update.effective_user.id if update.effective_user else None,
+                )
+            except Exception as alert_err:
+                logger.warning("Failed to record ops alert", error=str(alert_err))
+        elif not isinstance(error, UserFacingError):
+            # Unexpected exception — also worth recording as an alert.
+            try:
+                self.db_ops.record_alert(
+                    bucket="service_degraded",
+                    code="unhandled_exception",
+                    message=f"{type(error).__name__}: {str(error)[:400]}",
+                    source=type(error).__name__,
+                    user_id=update.effective_user.id if update.effective_user else None,
+                )
+            except Exception as alert_err:
+                logger.warning("Failed to record ops alert", error=str(alert_err))
 
         try:
             error_msg = format_error_message(error)

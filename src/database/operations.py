@@ -29,6 +29,8 @@ from src.database.models import (
     ResponseFeedback,
     ChannelSession,
     EmbeddingVector,
+    OpsAlert,
+    ApiUsageLog,
 )
 
 
@@ -2928,5 +2930,156 @@ class DatabaseOperations:
                 session.commit()
                 return True
             return False
+        finally:
+            session.close()
+
+    # ==================== Ops Alerts (Item 9) ====================
+
+    OPS_ALERT_DEDUP_SECONDS = 600  # 10 minutes
+
+    def record_alert(
+        self,
+        bucket: str,
+        code: str,
+        message: str,
+        source: Optional[str] = None,
+        user_id: Optional[int] = None,
+    ) -> Optional[OpsAlert]:
+        """Record an operational alert with dedup.
+
+        If an unresolved alert with the same ``code`` was recorded in the
+        last ``OPS_ALERT_DEDUP_SECONDS`` seconds, skip the insert and
+        return the existing row. Prevents DM storms during sustained
+        outages.
+        """
+        session = self.get_session()
+        try:
+            window_start = now_ist() - timedelta(seconds=self.OPS_ALERT_DEDUP_SECONDS)
+            stmt = (
+                select(OpsAlert)
+                .where(
+                    and_(
+                        OpsAlert.code == code,
+                        OpsAlert.resolved_at.is_(None),
+                        OpsAlert.created_at >= window_start,
+                    )
+                )
+                .order_by(OpsAlert.created_at.desc())
+                .limit(1)
+            )
+            existing = session.execute(stmt).scalar_one_or_none()
+            if existing is not None:
+                return existing
+
+            alert = OpsAlert(
+                bucket=bucket,
+                code=code,
+                message=message[:2000],
+                source=source,
+                user_id=user_id,
+            )
+            session.add(alert)
+            session.commit()
+            session.refresh(alert)
+            return alert
+        except Exception:
+            session.rollback()
+            return None
+        finally:
+            session.close()
+
+    def get_unresolved_alerts(self, limit: int = 50) -> List[OpsAlert]:
+        """Return unresolved alerts, newest first, for the dashboard widget."""
+        session = self.get_session()
+        try:
+            stmt = (
+                select(OpsAlert)
+                .where(OpsAlert.resolved_at.is_(None))
+                .order_by(OpsAlert.created_at.desc())
+                .limit(limit)
+            )
+            return list(session.execute(stmt).scalars().all())
+        finally:
+            session.close()
+
+    def resolve_alert(self, alert_id: int) -> bool:
+        """Mark an alert as resolved. Returns True if updated."""
+        session = self.get_session()
+        try:
+            alert = session.get(OpsAlert, alert_id)
+            if alert is None or alert.resolved_at is not None:
+                return False
+            alert.resolved_at = now_ist()
+            session.commit()
+            return True
+        finally:
+            session.close()
+
+    # ==================== API Usage Log (Item 18) ====================
+
+    def log_api_usage(
+        self,
+        provider: str,
+        operation: Optional[str] = None,
+        input_tokens: Optional[int] = None,
+        output_tokens: Optional[int] = None,
+        shopify_query_cost: Optional[float] = None,
+        shopify_available_after: Optional[float] = None,
+        estimated_usd_cents: Optional[float] = None,
+        user_id: Optional[int] = None,
+    ) -> None:
+        """Append one API-usage row. Failures are swallowed so a cost-log
+        write never breaks a real user request."""
+        session = self.get_session()
+        try:
+            row = ApiUsageLog(
+                provider=provider,
+                operation=operation,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                shopify_query_cost=shopify_query_cost,
+                shopify_available_after=shopify_available_after,
+                estimated_usd_cents=estimated_usd_cents,
+                user_id=user_id,
+            )
+            session.add(row)
+            session.commit()
+        except Exception:
+            session.rollback()
+        finally:
+            session.close()
+
+    def get_usage_summary(self, days: int = 30) -> Dict[str, Any]:
+        """Aggregate usage for the cost panel — totals over the last N days."""
+        session = self.get_session()
+        try:
+            since = now_ist() - timedelta(days=days)
+            stmt = select(
+                ApiUsageLog.provider,
+                func.coalesce(func.sum(ApiUsageLog.input_tokens), 0),
+                func.coalesce(func.sum(ApiUsageLog.output_tokens), 0),
+                func.coalesce(func.sum(ApiUsageLog.estimated_usd_cents), 0.0),
+                func.count(ApiUsageLog.id),
+                func.coalesce(func.min(ApiUsageLog.shopify_available_after), None),
+            ).where(ApiUsageLog.created_at >= since).group_by(ApiUsageLog.provider)
+
+            rows = session.execute(stmt).all()
+            by_provider = []
+            total_cents = 0.0
+            for provider, in_tok, out_tok, cents, calls, min_avail in rows:
+                total_cents += float(cents or 0)
+                by_provider.append({
+                    "provider": provider,
+                    "calls": int(calls),
+                    "input_tokens": int(in_tok or 0),
+                    "output_tokens": int(out_tok or 0),
+                    "estimated_usd_cents": round(float(cents or 0), 2),
+                    "shopify_min_available": min_avail,
+                })
+            return {
+                "days": days,
+                "total_estimated_usd": round(total_cents / 100.0, 2),
+                "by_provider": by_provider,
+            }
         finally:
             session.close()

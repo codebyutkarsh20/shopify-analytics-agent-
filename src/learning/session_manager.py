@@ -84,11 +84,14 @@ class SessionManager:
                 user_id=user_id,
                 channel_type=channel_type,
             )
-            return self.db_ops.create_session(
+            new_session = self.db_ops.create_session(
                 user_id=user_id,
                 channel_type=channel_type,
                 primary_intent=current_intent,
             )
+            # Mark as "first session" — no banner needed; user just started.
+            setattr(new_session, "_session_boundary", False)
+            return new_session
 
         # Step 2: Compute time gap
         now = now_ist()
@@ -132,6 +135,9 @@ class SessionManager:
                 user_id=user_id,
                 new_session_id=new_session.id,
             )
+            # Mark as "boundary-triggered" so the channel handler can show
+            # a "starting fresh" banner (Item 10).
+            setattr(new_session, "_session_boundary", True)
             return new_session
 
         # Step 6: Update existing session activity
@@ -145,6 +151,7 @@ class SessionManager:
             session_id=active_session.id,
         )
 
+        setattr(active_session, "_session_boundary", False)
         return active_session
 
     def _detect_new_session(

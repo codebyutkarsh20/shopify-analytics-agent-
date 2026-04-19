@@ -22,16 +22,10 @@ class ContextBuilder:
     in Claude's system prompt for personalized responses.
     """
 
-    def __init__(self, db_ops, vector_store=None):
-        """Initialize ContextBuilder.
-
-        Args:
-            db_ops: DatabaseOperations instance for retrieving user data.
-            vector_store: Optional EmbeddingStore for semantic template search.
-        """
+    def __init__(self, db_ops):
+        """Initialize ContextBuilder."""
         self.db_ops = db_ops
-        self.vector_store = vector_store
-        logger.info("ContextBuilder initialized", vector_search=vector_store is not None)
+        logger.info("ContextBuilder initialized")
 
     def build_context(
         self,
@@ -140,13 +134,10 @@ class ContextBuilder:
         # Get recent query errors for learning context
         past_errors = self._build_error_context()
 
-        # Get query templates relevant to user's patterns (keyword + vector search)
+        # Get query templates relevant to user's patterns (keyword search)
         recommended_templates = self._get_relevant_templates(
             user_id, current_query_text=current_query_text
         )
-
-        # Get error recovery patterns
-        recovery_patterns = self._get_recovery_patterns()
 
         # Get global insights
         global_insights = self._get_global_insights(user_id)
@@ -163,7 +154,6 @@ class ContextBuilder:
             "recent_patterns": recent_patterns,
             "past_errors": past_errors,
             "recommended_templates": recommended_templates,
-            "recovery_patterns": recovery_patterns,
             "global_insights": global_insights,
         }
 
@@ -222,75 +212,7 @@ class ContextBuilder:
         except Exception as e:
             logger.warning("Keyword template lookup failed", error=str(e))
 
-        # --- Strategy 2: vector / semantic search (new) ---
-        if self.vector_store and current_query_text and len(templates) < limit:
-            try:
-                remaining = limit - len(templates)
-                vector_matches = self.vector_store.search_similar(
-                    query_text=current_query_text,
-                    entity_type="template",
-                    top_k=remaining + 2,  # fetch a few extra for dedup
-                    min_similarity=0.4,
-                )
-
-                if vector_matches:
-                    # Resolve entity IDs to full QueryTemplate objects
-                    from src.database.models import QueryTemplate
-
-                    match_ids = [
-                        m["entity_id"]
-                        for m in vector_matches
-                        if m["entity_id"] not in seen_ids
-                    ]
-                    if match_ids:
-                        session = self.db_ops.get_session()
-                        try:
-                            from sqlalchemy import select
-                            stmt = (
-                                select(QueryTemplate)
-                                .where(QueryTemplate.id.in_(match_ids))
-                                .where(QueryTemplate.confidence >= 0.5)
-                            )
-                            vector_templates = session.execute(stmt).scalars().all()
-
-                            # Preserve similarity order
-                            id_order = {mid: idx for idx, mid in enumerate(match_ids)}
-                            vector_templates.sort(
-                                key=lambda t: id_order.get(t.id, 999)
-                            )
-
-                            for tpl in vector_templates:
-                                if tpl.id not in seen_ids:
-                                    templates.append(tpl)
-                                    seen_ids.add(tpl.id)
-                        finally:
-                            session.close()
-
-                    logger.debug(
-                        "Vector search found %d extra templates",
-                        len(templates) - len(seen_ids - {t.id for t in templates}),
-                    )
-            except Exception as e:
-                logger.warning("Vector template search failed", error=str(e))
-
         return templates[:limit]
-
-    def _get_recovery_patterns(self, limit: int = 5) -> list:
-        """Get most useful error recovery patterns.
-
-        Args:
-            limit: Maximum number of patterns to return
-
-        Returns:
-            List of recovery pattern objects
-        """
-        try:
-            return self.db_ops.get_top_recovery_patterns(
-                min_confidence=0.7, min_times_applied=1, limit=limit
-            )
-        except Exception as e:
-            logger.warning("Failed to get recovery patterns", error=str(e))
-            return []
 
     def _get_global_insights(self, user_id: int) -> list:
         """Get global insights relevant to this user.
@@ -443,14 +365,6 @@ class ContextBuilder:
                 lines.append(f"  Tool: {t.tool_name}, Confidence: {t.confidence:.0%}")
                 params_str = (t.tool_parameters or "")[:200]
                 lines.append(f"  Parameters: {params_str}")
-
-        # Recovery Patterns section
-        if context.get("recovery_patterns"):
-            lines.append("\nERROR RECOVERY PATTERNS (apply if these errors occur):")
-            for rp in context["recovery_patterns"][:3]:
-                lines.append(f"  If {rp.error_type} with {rp.failed_tool_name}:")
-                lines.append(f"    → {sanitize_for_prompt(rp.recovery_description, max_length=200)}")
-                lines.append(f"    Success rate: {rp.confidence:.0%}")
 
         # Global Insights section
         if context.get("global_insights"):

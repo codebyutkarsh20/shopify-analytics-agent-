@@ -27,6 +27,8 @@ async def list_conversations(
     channel: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
+    search: Optional[str] = None,
+    min_score: Optional[float] = None,
     _admin: str = Depends(get_current_admin),
 ):
     page = max(1, page)
@@ -37,6 +39,10 @@ async def list_conversations(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format — use ISO 8601 (e.g. 2026-01-15)")
 
+    # Guard: keep search term short-ish; silently truncate on oversized input.
+    if search:
+        search = search.strip()[:200] or None
+
     conversations, total = _queries.get_conversations_paginated(
         page=page,
         limit=limit,
@@ -45,6 +51,8 @@ async def list_conversations(
         channel=channel,
         date_from=df,
         date_to=dt,
+        search=search,
+        min_score=min_score,
     )
     return PaginatedConversations(
         total=total,

@@ -40,6 +40,12 @@ logger = get_logger(__name__)
 WHATSAPP_MESSAGE_LIMIT = 4096
 
 
+def _strip_html(text: str) -> str:
+    """WhatsApp doesn't render HTML; strip tags from formatter output."""
+    import re
+    return re.sub(r"<[^>]+>", "", text)
+
+
 # ---------------------------------------------------------------------------
 # WhatsApp API clients (Meta Cloud API + Twilio)
 # ---------------------------------------------------------------------------
@@ -758,7 +764,7 @@ class WhatsAppWebhookHandler:
             try:
                 await self._send_text(
                     from_number,
-                    "⚠️ Something went wrong while processing your request. Please try again.",
+                    _strip_html(format_error_message(e)),
                 )
             except Exception:
                 pass

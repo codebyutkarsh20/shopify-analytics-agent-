@@ -6,7 +6,6 @@ from src.config.settings import Settings
 from src.database.operations import DatabaseOperations
 from src.learning.context_builder import ContextBuilder
 from src.learning.template_manager import TemplateManager
-from src.learning.recovery_manager import RecoveryManager
 from src.services.chart_generator import ChartGenerator
 from src.services.shopify_graphql import ShopifyGraphQLClient
 from src.utils.logger import get_logger
@@ -20,23 +19,9 @@ def create_llm_service(
     context_builder: Optional[ContextBuilder] = None,
     graphql_client: Optional[ShopifyGraphQLClient] = None,
     template_manager: Optional[TemplateManager] = None,
-    recovery_manager: Optional[RecoveryManager] = None,
     chart_generator: Optional[ChartGenerator] = None,
 ):
-    """Create the appropriate LLM service based on settings.llm_provider.
-
-    Args:
-        settings: Application settings
-        db_ops: Database operations instance
-        context_builder: Optional context builder
-        graphql_client: Optional Shopify GraphQL client
-        template_manager: Optional template manager
-        recovery_manager: Optional recovery manager
-        chart_generator: Optional chart generator for visual analytics
-
-    Returns:
-        LLMService instance (AnthropicService or OpenAIService)
-    """
+    """Create the appropriate LLM service based on settings.llm_provider."""
     provider = settings.llm_provider.lower()
 
     if provider == "openai":
@@ -48,7 +33,6 @@ def create_llm_service(
             context_builder=context_builder,
             graphql_client=graphql_client,
             template_manager=template_manager,
-            recovery_manager=recovery_manager,
             chart_generator=chart_generator,
         )
     else:
@@ -60,6 +44,5 @@ def create_llm_service(
             context_builder=context_builder,
             graphql_client=graphql_client,
             template_manager=template_manager,
-            recovery_manager=recovery_manager,
             chart_generator=chart_generator,
         )

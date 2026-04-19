@@ -358,22 +358,67 @@ def format_product_performance(
 
 
 def format_error_message(error: Any) -> str:
-    """Format an error message in a user-friendly way (HTML).
+    """Format a user-facing error message (HTML).
 
-    Hides internal details (GraphQL errors, stack traces, API schema)
-    and shows a generic message. Full error details stay in server logs only.
+    Dispatches on the UserFacingError subclass to pick one of four
+    templates. Internal exceptions (anything that isn't UserFacingError)
+    fall through to the generic "We're having an issue" template — these
+    are bugs we should alert on, so the error ref is shown for log
+    correlation.
+
+    Never include backend names (Shopify, Anthropic, GraphQL, ...) in the
+    rendered copy. The UserFacingError's ``source``/``cause`` fields are
+    internal and must stay in logs only.
     """
-    # Generate a short error ID for log correlation
+    from src.utils.errors import (
+        ServiceBusyError,
+        ServiceDegradedError,
+        StoreNotConnectedError,
+        UserFacingError,
+        UserInputError,
+    )
+
+    if isinstance(error, ServiceBusyError):
+        return (
+            "⏳ <b>Service is busy</b>\n\n"
+            f"We're temporarily limited. Please try again in about "
+            f"{_humanize_seconds(error.retry_after)}."
+        )
+
+    if isinstance(error, UserInputError):
+        hint_line = f"\n\n<i>{escape(error.hint)}</i>" if error.hint else ""
+        return (
+            "🤔 <b>I didn't quite understand</b>\n\n"
+            "Try rephrasing your question, or type /help for examples."
+            + hint_line
+        )
+
+    if isinstance(error, StoreNotConnectedError):
+        return (
+            "🔗 <b>Your store isn't connected</b>\n\n"
+            "Use /connect to link your store before asking analytics questions."
+        )
+
+    # ServiceDegradedError or any other unexpected exception:
     import hashlib
     import time
     error_id = hashlib.md5(f"{time.time()}{str(error)}".encode()).hexdigest()[:8]
-
     return (
-        "⚠️ <b>Something went wrong</b>\n\n"
-        f"Your request couldn't be completed. Please try rephrasing\n"
-        f"your question or use /help to see examples.\n\n"
-        f"<i>Error ref: {error_id}</i>"
+        "⚠️ <b>We're having an issue</b>\n\n"
+        "Our team has been notified. Please try again in a few minutes.\n\n"
+        f"<i>Ref: {error_id}</i>"
     )
+
+
+def _humanize_seconds(seconds: int) -> str:
+    """Turn a retry-after into human-friendly copy: '30 seconds', 'a minute', '2 minutes'."""
+    s = int(seconds)
+    if s <= 10:
+        return "a moment"
+    if s < 60:
+        return f"{s} seconds"
+    minutes = (s + 29) // 60  # round up
+    return "a minute" if minutes == 1 else f"{minutes} minutes"
 
 
 def format_welcome_message(user_name: str = "there") -> str:

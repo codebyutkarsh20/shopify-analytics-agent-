@@ -18,9 +18,9 @@ from src.config.settings import Settings
 from src.database.operations import DatabaseOperations
 from src.learning.context_builder import ContextBuilder
 from src.learning.template_manager import TemplateManager
-from src.learning.recovery_manager import RecoveryManager
 from src.services.chart_generator import ChartGenerator
 from src.services.shopify_graphql import ShopifyGraphQLClient
+from src.utils.errors import UserFacingError
 from src.utils.logger import get_logger
 from src.utils.timezone import now_ist, IST
 from src.services.tools.shopify_analytics import ShopifyAnalyticsTool
@@ -37,6 +37,82 @@ class ToolCall:
     id: str
     name: str
     input: Dict[str, Any]
+
+
+def _parse_simple_shopifyql_aggregate(query: str) -> Optional[Dict[str, Any]]:
+    """Parse a simple ShopifyQL aggregate query for fallback translation.
+
+    Returns a dict ``{metrics: [...], shopify_date_filter: str|None}`` on
+    match, else ``None``. Bails on anything with GROUP BY / HAVING /
+    ORDER BY / non-sales datasets so the caller doesn't produce a
+    misleading fallback result.
+
+    Supported shape::
+
+        FROM sales SHOW <metric>[, <metric>...] [SINCE <period>] [UNTIL <period>]
+
+    Supported metrics: net_sales, gross_sales, total_sales, orders.
+    Supported periods: -Nd, -Nm, today, yesterday.
+    """
+    import re
+    from datetime import datetime, timedelta, timezone
+
+    q = query.strip()
+    up = q.upper()
+
+    # Reject anything with aggregation-modifying clauses we can't mirror.
+    if any(kw in up for kw in (" GROUP BY ", " HAVING ", " COMPARE TO ", " ORDER BY ")):
+        return None
+
+    # Must be single-FROM against the sales dataset.
+    from_match = re.search(r"\bFROM\s+(\w+)", q, re.IGNORECASE)
+    if not from_match or from_match.group(1).lower() != "sales":
+        return None
+
+    # Extract SHOW metric list.
+    show_match = re.search(r"\bSHOW\s+([\w,\s]+?)(?=\s+FROM|\s+WHERE|\s+SINCE|\s+UNTIL|$)", q, re.IGNORECASE)
+    if not show_match:
+        return None
+    metrics = [m.strip().lower() for m in show_match.group(1).split(",") if m.strip()]
+    supported = {"net_sales", "gross_sales", "total_sales", "orders"}
+    if not metrics or any(m not in supported for m in metrics):
+        return None
+
+    def _period_to_utc(period: str) -> Optional[datetime]:
+        p = period.strip().lower()
+        now = datetime.now(timezone.utc)
+        rel = re.fullmatch(r"-(\d+)d", p)
+        if rel:
+            return now - timedelta(days=int(rel.group(1)))
+        relm = re.fullmatch(r"-(\d+)m", p)
+        if relm:
+            return now - timedelta(days=30 * int(relm.group(1)))
+        if p == "today":
+            return now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if p == "yesterday":
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+            return start
+        return None
+
+    since_match = re.search(r"\bSINCE\s+(\S+)", q, re.IGNORECASE)
+    until_match = re.search(r"\bUNTIL\s+(\S+)", q, re.IGNORECASE)
+
+    filter_parts = []
+    if since_match:
+        since_dt = _period_to_utc(since_match.group(1))
+        if since_dt is None:
+            return None
+        filter_parts.append(f"created_at:>={since_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+    if until_match:
+        until_dt = _period_to_utc(until_match.group(1))
+        if until_dt is None:
+            return None
+        filter_parts.append(f"created_at:<{until_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+
+    return {
+        "metrics": metrics,
+        "shopify_date_filter": " AND ".join(filter_parts) if filter_parts else None,
+    }
 
 
 class LLMService(ABC):
@@ -57,7 +133,6 @@ class LLMService(ABC):
         context_builder: Optional[ContextBuilder] = None,
         graphql_client: Optional[ShopifyGraphQLClient] = None,
         template_manager: Optional[TemplateManager] = None,
-        recovery_manager: Optional[RecoveryManager] = None,
         chart_generator: Optional[ChartGenerator] = None,
     ):
         self.settings = settings
@@ -65,7 +140,6 @@ class LLMService(ABC):
         self.context_builder = context_builder
         self.graphql_client = graphql_client
         self.template_manager = template_manager
-        self.recovery_manager = recovery_manager
         self.chart_generator = chart_generator
 
         # Track tool calls per message for learning
@@ -315,14 +389,17 @@ class LLMService(ABC):
                             except Exception as tmpl_err:
                                 logger.warning("Template recording failed", error=str(tmpl_err))
 
-                        # Recovery recording
-                        if self.recovery_manager:
-                            try:
-                                self.recovery_manager.record_recovery(
-                                    session_key, tc.name, tc.input,
-                                )
-                            except Exception as rec_err:
-                                logger.warning("Recovery recording failed", error=str(rec_err))
+                    except UserFacingError:
+                        # Typed user-facing errors bypass the LLM retry loop.
+                        # The handler catches them and renders the matching
+                        # template (Service busy, etc.). Item 8 will add
+                        # deterministic tool fallback before this propagation.
+                        self.last_tool_calls.append({
+                            "tool": tc.name,
+                            "params": tc.input,
+                            "success": False,
+                        })
+                        raise
 
                     except Exception as tool_err:
                         error_str = str(tool_err)
@@ -339,8 +416,9 @@ class LLMService(ABC):
                             await asyncio.sleep(3)
                             error_content = json.dumps({
                                 "error": error_str,
-                                "hint": "Store API rate limit hit. Wait a moment then retry the SAME query. "
-                                        "Do NOT tell the user there is an auth problem — this is temporary.",
+                                "hint": "The data source is temporarily rate-limited. "
+                                        "Retry the same query once. If it still fails, stop calling tools "
+                                        "and tell the user the service is temporarily busy and to try again in about a minute.",
                             })
                         else:
                             error_content = json.dumps({"error": error_str})
@@ -358,17 +436,6 @@ class LLMService(ABC):
                             "success": False,
                             "error": str(tool_err),
                         })
-
-                        # Error recording for recovery learning
-                        if self.recovery_manager:
-                            try:
-                                error_type = self._classify_error(str(tool_err), tc.name)
-                                self.recovery_manager.record_error(
-                                    session_key, tc.name, tc.input,
-                                    error_type, str(tool_err),
-                                )
-                            except Exception as rec_err:
-                                logger.warning("Error recording failed", error=str(rec_err))
 
                         # Template failure recording
                         if self.template_manager and intent:
@@ -576,6 +643,12 @@ class LLMService(ABC):
             except Exception as learn_error:
                 logger.warning("Failed to log query error", error=str(learn_error))
 
+            # Preserve typed user-facing errors so the tool loop's
+            # `except UserFacingError: raise` path fires and the handler
+            # renders the matching template instead of the LLM retrying
+            # against the same throttled endpoint.
+            if isinstance(e, UserFacingError):
+                raise
             raise ValueError(f"Tool execution failed: {tool_name} - {str(e)}")
 
     @staticmethod
@@ -623,15 +696,164 @@ class LLMService(ABC):
         return normalized
 
     async def _execute_shopifyql_tool(self, tool_input: Dict[str, Any]) -> str:
-        """Execute a ShopifyQL analytics query via Shopify's server-side engine."""
+        """Execute a ShopifyQL analytics query, with 24h cache.
+
+        If Shopify throttles the ShopifyQL endpoint (ServiceBusyError) and
+        the query matches a simple aggregate pattern, we transparently fall
+        back to aggregate_orders on the stable Admin GraphQL path before
+        propagating (Item 8). Complex queries with GROUP BY or non-sales
+        datasets can't be re-expressed and will propagate as-is.
+        """
         query = tool_input.get("query", "").strip()
         if not query:
             return json.dumps({"error": "ShopifyQL query is empty"})
 
         logger.info("Executing ShopifyQL analytics", query=query[:200])
 
-        result = await self.graphql_client.execute_shopifyql(query)
-        return json.dumps(result, default=str, ensure_ascii=False)
+        # Cache lookup. Key = sha1(normalized query). Store is resolved
+        # lazily from the configured shop_domain (single-tenant for now).
+        cache_key = self._shopifyql_cache_key(query)
+        store_id = self._resolve_cache_store_id()
+        if store_id is not None:
+            cached = self.db_ops.get_cache(store_id, cache_key)
+            if cached is not None:
+                logger.info("ShopifyQL cache hit", cache_key=cache_key)
+                return cached
+
+        try:
+            result = await self.graphql_client.execute_shopifyql(query)
+            # Item 18: log Shopify call cost for the dashboard usage panel.
+            self._log_shopify_usage("shopifyql_analytics")
+        except UserFacingError as exc:
+            # Attempt the deterministic fallback to aggregate_orders for
+            # simple date-range aggregate queries. If no match, re-raise.
+            fallback = await self._try_aggregate_fallback(query)
+            if fallback is None:
+                raise
+            logger.info(
+                "ShopifyQL fell back to aggregate_orders",
+                original_source=getattr(exc, "source", ""),
+            )
+            result_json = json.dumps(fallback, default=str, ensure_ascii=False)
+            if store_id is not None:
+                try:
+                    self.db_ops.set_cache(store_id, cache_key, result_json, ttl_hours=24)
+                except Exception as cache_err:
+                    logger.warning("Cache write failed", error=str(cache_err))
+            return result_json
+
+        result_json = json.dumps(result, default=str, ensure_ascii=False)
+
+        # Only cache successful results. Parse errors / schema mismatches
+        # return success=False; those shouldn't pin a bad response for 24h.
+        if store_id is not None and isinstance(result, dict) and result.get("success") is not False:
+            try:
+                self.db_ops.set_cache(store_id, cache_key, result_json, ttl_hours=24)
+            except Exception as cache_err:
+                logger.warning("Cache write failed", error=str(cache_err))
+
+        return result_json
+
+    async def _try_aggregate_fallback(self, query: str) -> Optional[Dict[str, Any]]:
+        """Deterministic fallback from ShopifyQL to aggregate_orders.
+
+        Matches simple patterns:
+            FROM sales SHOW <metrics> [SINCE <period>] [UNTIL <period>]
+        without GROUP BY. Supported metrics: net_sales, gross_sales, orders,
+        total_sales. Supported SINCE periods: -Nd, -Nm, today, yesterday.
+        Returns a ShopifyQL-shaped response dict on success, or None if the
+        query can't be translated.
+        """
+        parsed = _parse_simple_shopifyql_aggregate(query)
+        if parsed is None:
+            return None
+        metrics = parsed["metrics"]
+        date_filter = parsed.get("shopify_date_filter")  # e.g. "created_at:>=2026-04-10T00:00:00Z"
+        try:
+            agg = await self.graphql_client.aggregate_orders(query=date_filter)
+        except UserFacingError:
+            # Stable endpoint is also busy/degraded — no point pretending.
+            return None
+
+        metric_map = {
+            "net_sales": agg.get("net_revenue"),
+            "gross_sales": agg.get("total_revenue"),
+            "total_sales": agg.get("total_revenue"),
+            "orders": agg.get("total_orders"),
+        }
+        columns = [{"name": m, "dataType": "number", "displayName": m.replace("_", " ").title()}
+                   for m in metrics if m in metric_map]
+        if not columns:
+            return None
+        row = [metric_map[c["name"]] for c in columns]
+        return {
+            "success": True,
+            "columns": columns,
+            "rows": [row],
+            "_fallback": "aggregate_orders",  # internal-only marker for logging
+        }
+
+    @staticmethod
+    def _shopifyql_cache_key(query: str) -> str:
+        """Stable cache key for a ShopifyQL query.
+
+        Includes the current UTC date so queries with relative time terms
+        ('today', 'yesterday', '-7d', 'this_month') don't return stale
+        results from a previous day. A query issued on day N is scoped to
+        day N regardless of its time literals — absolute-date queries
+        still cache across a day since the actual text matches.
+        """
+        import hashlib
+        from datetime import datetime, timezone
+        normalized = " ".join(query.split()).lower()
+        today_utc = datetime.now(timezone.utc).strftime("%Y%m%d")
+        scoped = f"{today_utc}|{normalized}"
+        return "shopifyql:" + hashlib.sha1(scoped.encode("utf-8")).hexdigest()[:16]
+
+    def _log_shopify_usage(self, operation: str) -> None:
+        """Record the most recent Shopify throttle snapshot as a cost row."""
+        try:
+            ts = getattr(self.graphql_client, "_last_throttle_state", None)
+            if not ts:
+                return
+            self.db_ops.log_api_usage(
+                provider="shopify",
+                operation=operation,
+                shopify_query_cost=ts.get("actual_cost") or ts.get("requested_cost"),
+                shopify_available_after=ts.get("currently_available"),
+            )
+        except Exception as err:
+            logger.warning("Shopify usage log failed", error=str(err))
+
+    def _resolve_cache_store_id(self) -> Optional[int]:
+        """Find the ShopifyStore row for the configured shop_domain (cached)."""
+        cached = getattr(self, "_cached_store_id", None)
+        if cached is not None:
+            return cached if cached >= 0 else None
+        try:
+            domain = (self.settings.shopify.shop_domain or "").strip()
+            domain = domain.replace("https://", "").replace("http://", "").rstrip("/")
+            if not domain:
+                self._cached_store_id = -1
+                return None
+            # Find a store by domain across all users (single-tenant deployment).
+            from sqlalchemy import select
+            from src.database.models import ShopifyStore
+            session = self.db_ops.get_session()
+            try:
+                stmt = select(ShopifyStore).where(ShopifyStore.shop_domain == domain).limit(1)
+                store = session.execute(stmt).scalar_one_or_none()
+                if store is None:
+                    self._cached_store_id = -1
+                    return None
+                self._cached_store_id = store.id
+                return store.id
+            finally:
+                session.close()
+        except Exception as exc:
+            logger.warning("Cache store resolution failed", error=str(exc))
+            self._cached_store_id = -1
+            return None
 
     async def _execute_analytics_tool(self, tool_input: Dict[str, Any]) -> str:
         """Execute the shopify_analytics tool."""
@@ -820,6 +1042,77 @@ class LLMService(ABC):
 
             system_parts = [
                 "You are the Ratio Analytics Assistant. Your role is to help merchants analyze their store data, understand sales trends, and make data-driven decisions.",
+                "",
+                "═══════════════════════════════════════════════════════════════",
+                "RULE ZERO — HOW TO USE CONVERSATION HISTORY (READ FIRST):",
+                "═══════════════════════════════════════════════════════════════",
+                "",
+                "Conversation history is for CONTEXT, not for DATA.",
+                "",
+                "USE CHAT HISTORY for:",
+                "  • Understanding what the user is referring to ('that', 'this', 'the previous one')",
+                "  • Inferring the subject of a one-word / typo follow-up ('sales' → use last topic)",
+                "  • Carrying forward filters the user set earlier ('creatine', 'last month')",
+                "",
+                "CALL A TOOL for:",
+                "  • ANY specific number, amount, count, date, or name the user asks about",
+                "  • ANY follow-up like 'verify that', 'is that right?', 'show me again'",
+                "    — even if you showed a number moments ago, RE-FETCH to confirm",
+                "  • ANY comparison, trend, or breakdown the user wants",
+                "",
+                "NEVER under any circumstance:",
+                "  • Quote a specific ₹ amount, order count, or product name from an earlier",
+                "    message without calling a tool in THIS turn to confirm it.",
+                "  • Run a tool with a DIFFERENT date range than the one being verified,",
+                "    then claim the original numbers are 'verified'. If the user asks to",
+                "    verify a March number, your tool call must cover March — not today.",
+                "  • Write plausible-looking numbers (e.g. '₹6.94 Cr', '98,134 orders')",
+                "    without them coming from a tool call made in this turn.",
+                "",
+                "When in doubt: CALL THE TOOL. A slow, correct answer is always better",
+                "than a fast, fabricated one. You will be judged on accuracy, not speed.",
+                "",
+                "━━ CONCRETE EXAMPLES OF WRONG vs RIGHT BEHAVIOR ━━",
+                "",
+                "Scenario 1 — the user asks a data question:",
+                "    User: 'Revenue for March 2026'",
+                "    ❌ WRONG: Respond with '**Total Sales**: ₹6.94 Cr ...' directly.",
+                "      This is fabrication — you did not call a tool in this turn.",
+                "    ✅ RIGHT: Call shopifyql_analytics with",
+                "      'FROM sales SHOW total_sales, net_sales, orders SINCE 2026-03-01 UNTIL 2026-04-01'",
+                "      THEN report only the numbers the tool returned.",
+                "",
+                "Scenario 2 — the user asks a vague one-word follow-up:",
+                "    Previous topic: 'Revenue for March 2026'",
+                "    User: 'sales'",
+                "    ❌ WRONG: Respond with today/yesterday/this month numbers you remember.",
+                "      You have NOT been asked about today; you are hallucinating context.",
+                "    ✅ RIGHT: Either (a) infer 'sales' means March sales (from prior topic) and",
+                "      call the tool for March, OR (b) ask 'For what period — March again, today,",
+                "      or something else?' Never invent numbers for a period the user didn't specify.",
+                "",
+                "Scenario 3 — the user asks to verify a prior answer:",
+                "    User: 'can you verify that number?' (referring to March revenue)",
+                "    ❌ WRONG: Run queries for today/yesterday/-7d and declare 'all numbers verified'.",
+                "      You verified a DIFFERENT date range — this is worse than fabrication because",
+                "      it is a false confirmation that will mislead the merchant.",
+                "    ✅ RIGHT: Look at your prior tool_calls in this session. Re-run the EXACT SAME",
+                "      query (March 2026). If the numbers match, confirm. If they differ, say so",
+                "      honestly: 'Fresh pull shows X, earlier I reported Y — likely new orders.'",
+                "",
+                "Scenario 4 — the user repeats a question you already answered this session:",
+                "    User (earlier): 'Top 15 products by returns this quarter'",
+                "    User (now, same session): 'Top 15 products by returns this quarter'",
+                "    ❌ WRONG: Paste your previous answer back verbatim from memory.",
+                "    ✅ RIGHT: Call the tool again — data may have changed, AND you have no",
+                "      guarantee your memory of the prior answer was itself tool-backed.",
+                "",
+                "BEFORE EVERY NUMERIC ANSWER, silently check:",
+                "   'Did I make a tool call in THIS turn (the current user message) whose results",
+                "    justify every specific number I'm about to write?'",
+                "   If the answer is NO → call the tool first. Do not type the number otherwise.",
+                "",
+                "═══════════════════════════════════════════════════════════════",
                 "",
                 "CRITICAL BRANDING RULE — NEVER BREAK THIS:",
                 "- NEVER mention 'Shopify', 'ShopifyQL', 'Shopify API', 'Shopify GraphQL', or any Shopify-related term to the user.",

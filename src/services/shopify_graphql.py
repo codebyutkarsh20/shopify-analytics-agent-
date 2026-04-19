@@ -18,6 +18,7 @@ import httpx
 import pytz
 
 from src.config.settings import Settings
+from src.utils.errors import ServiceBusyError, ServiceDegradedError
 from src.utils.logger import get_logger
 from src.utils.timezone import IST
 
@@ -129,10 +130,73 @@ class ShopifyGraphQLClient:
             timeout=30.0,
             limits=httpx.Limits(max_keepalive_connections=20, max_connections=40)
         )
+        # Last observed throttle state from Shopify's extensions.cost block.
+        # Exposed for dashboards/monitoring (Item 18).
+        self._last_throttle_state: Optional[Dict[str, float]] = None
         logger.info(
             "ShopifyGraphQLClient initialized",
             shop_domain=self.shop_domain,
             api_version=self.api_version,
+        )
+
+    @staticmethod
+    def _compute_retry_after(
+        requested: Optional[float],
+        available: Optional[float],
+        restore_rate: Optional[float],
+        fallback: int = 60,
+    ) -> int:
+        """Compute seconds until enough credits are restored for the query.
+
+        Uses Shopify's documented formula:
+            retry = max(0, (requested - available) / restore_rate)
+
+        Returns ``fallback`` if any value is missing or non-positive. Rounds
+        up to the next whole second so we don't race the bucket.
+        """
+        try:
+            if requested is None or available is None or not restore_rate:
+                return fallback
+            deficit = float(requested) - float(available)
+            if deficit <= 0:
+                return fallback  # already enough; retry_after comes from server-side throttle
+            return max(1, int(deficit / float(restore_rate)) + 1)
+        except (TypeError, ValueError):
+            return fallback
+
+    def _record_throttle_state(self, resp_json: Dict[str, Any]) -> Optional[int]:
+        """Pull ``extensions.cost`` out of a response and record it.
+
+        Returns a computed retry_after_seconds if the response indicates a
+        throttle (either an error, or the bucket is too low for the
+        requested cost). Otherwise returns ``None``.
+        """
+        cost = (resp_json.get("extensions") or {}).get("cost") or {}
+        throttle = cost.get("throttleStatus") or {}
+        if not throttle:
+            return None
+
+        self._last_throttle_state = {
+            "maximum_available": throttle.get("maximumAvailable"),
+            "currently_available": throttle.get("currentlyAvailable"),
+            "restore_rate": throttle.get("restoreRate"),
+            "requested_cost": cost.get("requestedQueryCost"),
+            "actual_cost": cost.get("actualQueryCost"),
+        }
+
+        errors = resp_json.get("errors") or []
+        throttled = any(
+            (err.get("extensions") or {}).get("code") == "THROTTLED"
+            or "throttle" in str(err.get("message", "")).lower()
+            for err in errors
+        )
+        if not throttled:
+            return None
+
+        return self._compute_retry_after(
+            requested=cost.get("requestedQueryCost"),
+            available=throttle.get("currentlyAvailable"),
+            restore_rate=throttle.get("restoreRate"),
         )
 
     async def close(self):
@@ -154,14 +218,37 @@ class ShopifyGraphQLClient:
             headers=self.headers,
             json=payload,
         )
+        if response.status_code == 429:
+            retry_after = int(response.headers.get("Retry-After", "60") or 60)
+            raise ServiceBusyError(retry_after=retry_after, source="shopify_http_429")
+        if response.status_code in (401, 403):
+            raise ServiceDegradedError(
+                source="shopify_auth",
+                cause=f"HTTP {response.status_code} from Admin GraphQL",
+            )
         response.raise_for_status()
         data = response.json()
+
+        # Record throttle state and detect throttle-in-errors using Shopify's
+        # extensions.cost block (same shape in success and throttled responses).
+        computed_retry = self._record_throttle_state(data)
 
         if "errors" in data:
                 error_messages = [
                     e.get("message", str(e)) for e in data["errors"]
                 ]
                 logger.error("GraphQL errors", errors=error_messages)
+                joined = "; ".join(error_messages).lower()
+                if computed_retry is not None or "throttled" in joined or "rate limit" in joined:
+                    raise ServiceBusyError(
+                        retry_after=computed_retry or 60,
+                        source="shopify_graphql_throttle",
+                    )
+                if "unauthorized" in joined or "access denied" in joined:
+                    raise ServiceDegradedError(
+                        source="shopify_auth",
+                        cause="; ".join(error_messages),
+                    )
                 raise ValueError(f"GraphQL errors: {'; '.join(error_messages)}")
 
         result = data.get("data", {})
@@ -734,13 +821,33 @@ class ShopifyGraphQLClient:
             headers=self.headers,
             json=payload,
         )
+        if response.status_code == 429:
+            retry_after = int(response.headers.get("Retry-After", "60") or 60)
+            raise ServiceBusyError(retry_after=retry_after, source="shopifyql_http_429")
+        if response.status_code in (401, 403):
+            raise ServiceDegradedError(
+                source="shopify_auth",
+                cause=f"HTTP {response.status_code} from ShopifyQL endpoint",
+            )
         response.raise_for_status()
         resp_json = response.json()
+
+        # Record throttle state from extensions.cost block (ShopifyQL responses
+        # carry it too). Gives us a computed retry_after if throttled.
+        computed_retry = self._record_throttle_state(resp_json)
 
         # Check for GraphQL-level errors
         if "errors" in resp_json:
             error_msgs = [e.get("message", str(e)) for e in resp_json["errors"]]
             logger.error("ShopifyQL GraphQL errors", errors=error_msgs)
+            joined = "; ".join(error_msgs).lower()
+            if computed_retry is not None or "rate limit" in joined or "throttle" in joined or "429" in joined:
+                raise ServiceBusyError(
+                    retry_after=computed_retry or 60,
+                    source="shopifyql_throttle",
+                )
+            if "unauthorized" in joined or "access denied" in joined or "401" in joined:
+                raise ServiceDegradedError(source="shopify_auth", cause="; ".join(error_msgs))
             raise Exception(f"ShopifyQL API error: {'; '.join(error_msgs)}")
 
         data = resp_json.get("data", {})

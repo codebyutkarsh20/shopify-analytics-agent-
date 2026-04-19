@@ -32,10 +32,8 @@ from src.learning.context_builder import ContextBuilder
 from src.learning.preference_manager import PreferenceManager
 from src.learning.session_manager import SessionManager
 from src.learning.template_manager import TemplateManager
-from src.learning.recovery_manager import RecoveryManager
 from src.learning.feedback_analyzer import FeedbackAnalyzer
 from src.learning.insight_aggregator import InsightAggregator
-from src.learning.vector_store import EmbeddingStore
 from src.bot.handlers import MessageHandler
 from src.bot.commands import BotCommands
 from src.bot.telegram_adapter import TelegramAdapter
@@ -79,10 +77,6 @@ class ShopifyAnalyticsBot:
         Path("data").mkdir(exist_ok=True)
         Path("logs").mkdir(exist_ok=True)
 
-        # Initialize database (creates tables, runs migrations, seeds templates)
-        # We pass vector_store so seed templates get embedded on first boot.
-        # EmbeddingStore needs db_ops, and init_database returns db_ops — so we
-        # do a two-step: basic init first, then vector_store, then seed/backfill.
         logger.info("Initializing database...")
         db_ops = init_database()
         if not db_ops:
@@ -91,18 +85,7 @@ class ShopifyAnalyticsBot:
         self._db_ops = db_ops
         logger.info("Database initialized successfully")
 
-        # Initialize vector store for semantic search (lazy-loads embedding model)
-        vector_store = EmbeddingStore(db_ops, lazy_load=True)
-        logger.info("Vector store initialized (model loads on first use)")
-
-        # Backfill embeddings for any templates that don't have one yet
-        try:
-            vector_store.backfill_templates()
-        except Exception as e:
-            logger.warning("Embedding backfill skipped: %s", e)
-
-        # Initialize core services
-        context_builder = ContextBuilder(db_ops, vector_store=vector_store)
+        context_builder = ContextBuilder(db_ops)
 
         # Initialize Shopify GraphQL client (direct API — no MCP subprocess needed)
         graphql_client = None
@@ -118,8 +101,7 @@ class ShopifyAnalyticsBot:
             db_ops, pattern_threshold=settings.learning_pattern_threshold
         )
         session_manager = SessionManager(db_ops, settings)
-        template_manager = TemplateManager(db_ops, vector_store=vector_store)
-        recovery_manager = RecoveryManager(db_ops)
+        template_manager = TemplateManager(db_ops)
         feedback_analyzer = FeedbackAnalyzer()
         insight_aggregator = InsightAggregator(db_ops)
         logger.info("Learning system components initialized")
@@ -139,7 +121,6 @@ class ShopifyAnalyticsBot:
             context_builder=context_builder,
             graphql_client=graphql_client,
             template_manager=template_manager,
-            recovery_manager=recovery_manager,
             chart_generator=chart_generator,
         )
 

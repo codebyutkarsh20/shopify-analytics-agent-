@@ -148,6 +148,54 @@ class AnalyticsCache(Base):
         return f"<AnalyticsCache(id={self.id}, cache_key={self.cache_key}, store_id={self.store_id})>"
 
 
+class OpsAlert(Base):
+    """Operational alerts for the admin dashboard.
+
+    Any ServiceDegradedError (credit exhaustion, auth failure,
+    unexpected 5xx) gets one row here. The dashboard widget surfaces
+    unresolved ones. Dedup happens at insert time — ``code`` +
+    10-minute window.
+    """
+
+    __tablename__ = "ops_alerts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bucket: Mapped[str] = mapped_column(String(50), nullable=False, index=True)   # service_degraded / service_busy
+    code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)    # llm_credits / shopify_auth / ...
+    message: Mapped[str] = mapped_column(Text, nullable=False)                    # short human-readable
+    source: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now_ist, nullable=False, index=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    def __repr__(self) -> str:
+        return f"<OpsAlert(id={self.id}, code={self.code}, resolved={self.resolved_at is not None})>"
+
+
+class ApiUsageLog(Base):
+    """Per-call API cost log for the dashboard spend panel (Item 18).
+
+    One row per LLM call (Anthropic/OpenAI) and per Shopify GraphQL call
+    that returned cost info. Aggregated at query time for the spend panel.
+    """
+
+    __tablename__ = "api_usage_log"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False, index=True)  # anthropic / openai / shopify
+    operation: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    input_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    shopify_query_cost: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    shopify_available_after: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    estimated_usd_cents: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now_ist, nullable=False, index=True)
+
+    def __repr__(self) -> str:
+        return f"<ApiUsageLog(id={self.id}, provider={self.provider})>"
+
+
 # ---------------------------------------------------------------------------
 # Session & conversation models
 # ---------------------------------------------------------------------------

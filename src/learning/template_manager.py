@@ -20,17 +20,10 @@ class TemplateManager:
     Uses success/failure counts and execution time to rank templates.
     """
 
-    def __init__(self, db_ops, vector_store=None):
-        """Initialize TemplateManager.
-
-        Args:
-            db_ops: DatabaseOperations instance
-            vector_store: Optional EmbeddingStore for semantic search.
-                          If None, embedding is skipped (keyword-only mode).
-        """
+    def __init__(self, db_ops):
+        """Initialize TemplateManager."""
         self.db_ops = db_ops
-        self.vector_store = vector_store
-        logger.info("TemplateManager initialized", vector_search=vector_store is not None)
+        logger.info("TemplateManager initialized")
 
     # Tools that should be preferred for analytics queries.
     # When a preferred tool succeeds, competing non-preferred templates
@@ -127,10 +120,7 @@ class TemplateManager:
                 confidence=initial_confidence,
             )
 
-        # Step 4: Store / update embedding for semantic search
-        self._update_template_embedding(intent_category, tool_name)
-
-        # Step 5: If a preferred tool succeeded, deprecate competing
+        # Step 4: If a preferred tool succeeded, deprecate competing
         # legacy templates for the same intent
         if tool_name in self._PREFERRED_ANALYTICS_TOOLS:
             self._deprecate_competing_templates(intent_category, tool_name)
@@ -359,37 +349,3 @@ class TemplateManager:
         finally:
             session.close()
 
-    def _update_template_embedding(
-        self,
-        intent_category: str,
-        tool_name: str,
-    ) -> None:
-        """Compute and store an embedding for the given template.
-
-        Non-fatal: logs a warning and returns silently on any failure.
-        """
-        if not self.vector_store:
-            return
-
-        try:
-            template = self.db_ops.find_template(
-                intent_category=intent_category,
-                tool_name=tool_name,
-            )
-            if not template:
-                return
-
-            from src.learning.vector_store import EmbeddingStore
-
-            embed_text = EmbeddingStore._build_template_embed_text(template)
-            self.vector_store.store_embedding(
-                entity_type="template",
-                entity_id=template.id,
-                text=embed_text,
-            )
-        except Exception as exc:
-            logger.warning(
-                "Failed to update template embedding",
-                intent_category=intent_category,
-                error=str(exc),
-            )

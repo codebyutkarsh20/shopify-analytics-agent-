@@ -10,6 +10,7 @@
     <script src="https://unpkg.com/react-router@6.3.0/umd/react-router.production.min.js"></script>
     <script src="https://unpkg.com/react-router-dom@6.3.0/umd/react-router-dom.production.min.js"></script>
     <script src="https://unpkg.com/chart.js@3.9.1/dist/chart.min.js"></script>
+    <script src="https://unpkg.com/marked@9.1.6/marked.min.js"></script>
     <style>
         *{margin:0;padding:0;box-sizing:border-box}
         :root{
@@ -77,11 +78,32 @@
 
         /* Message bubbles */
         .msg-preview{max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tx2);font-size:12px}
-        .chat-bubble{margin-bottom:14px;padding:14px 16px;border-radius:12px;font-size:13px;line-height:1.6;white-space:pre-wrap;word-wrap:break-word}
-        .chat-user{background:var(--bg3);border:1px solid var(--border2);border-bottom-left-radius:4px;margin-right:40px}
+        .chat-bubble{margin-bottom:14px;padding:14px 16px;border-radius:12px;font-size:13px;line-height:1.6;word-wrap:break-word}
+        .chat-user{background:var(--bg3);border:1px solid var(--border2);border-bottom-left-radius:4px;margin-right:40px;white-space:pre-wrap}
         .chat-bot{background:linear-gradient(135deg,rgba(99,102,241,.1),rgba(6,182,212,.08));border:1px solid rgba(99,102,241,.2);border-bottom-right-radius:4px;margin-left:40px}
         .chat-label{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;display:block}
         .chat-label.user{color:var(--yellow)}.chat-label.bot{color:var(--ac2)}
+
+        /* Markdown rendered content */
+        .md-content{white-space:normal}
+        .md-content h1,.md-content h2,.md-content h3,.md-content h4{color:var(--tx);font-weight:700;margin:10px 0 5px;line-height:1.3}
+        .md-content h1{font-size:15px}.md-content h2{font-size:14px}.md-content h3,.md-content h4{font-size:13px}
+        .md-content p{margin-bottom:8px}.md-content p:last-child{margin-bottom:0}
+        .md-content ul,.md-content ol{padding-left:20px;margin-bottom:8px}
+        .md-content li{margin-bottom:3px}
+        .md-content code{background:rgba(0,0,0,.35);padding:2px 6px;border-radius:4px;font-family:'SFMono-Regular',Consolas,monospace;font-size:12px;color:var(--cyan)}
+        .md-content pre{background:rgba(0,0,0,.45);padding:12px;border-radius:8px;overflow-x:auto;margin:8px 0;border:1px solid var(--border)}
+        .md-content pre code{background:none;padding:0;color:#a5d6ff;font-size:11.5px}
+        .md-content strong{color:var(--tx);font-weight:700}
+        .md-content em{color:var(--tx2);font-style:italic}
+        .md-content a{color:var(--ac2);text-decoration:underline}
+        .md-content blockquote{border-left:3px solid var(--ac);padding:4px 0 4px 12px;color:var(--tx2);margin:8px 0;font-style:italic;background:rgba(99,102,241,.06);border-radius:0 6px 6px 0}
+        .md-content table{width:100%;border-collapse:collapse;margin:10px 0;font-size:12px}
+        .md-content table th{background:rgba(0,0,0,.3);padding:7px 11px;text-align:left;color:var(--tx3);font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;border-bottom:1px solid var(--border)}
+        .md-content table td{padding:7px 11px;border-bottom:1px solid var(--border);color:var(--tx)}
+        .md-content table tr:hover td{background:rgba(99,102,241,.06)}
+        .md-content hr{border:none;border-top:1px solid var(--border2);margin:12px 0}
+        .md-content :first-child{margin-top:0}.md-content :last-child{margin-bottom:0}
 
         /* Feedback items */
         .fb-item{display:flex;gap:14px;padding:14px 0;border-bottom:1px solid var(--border)}
@@ -207,7 +229,13 @@ const api={
         tools:(d=30)=>api.req('/analytics/tools?days='+d),
         errors:(d=30)=>api.req('/analytics/errors?days='+d),
     },
-    mon:{health:()=>api.req('/monitoring/health'),stats:()=>api.req('/monitoring/stats')},
+    mon:{
+        health:()=>api.req('/monitoring/health'),
+        stats:()=>api.req('/monitoring/stats'),
+        alerts:()=>api.req('/monitoring/alerts'),
+        resolveAlert:id=>api.req('/monitoring/alerts/'+id+'/resolve',{method:'POST'}),
+        usage:(d=30)=>api.req('/monitoring/usage?days='+d),
+    },
 };
 
 /* ── Auth Context ── */
@@ -222,6 +250,7 @@ function AuthProv({children}){
 }
 
 /* ── Helpers ── */
+const renderMd=text=>{if(!text)return'';try{return marked.parse(text,{breaks:true,gfm:true})}catch(_){return text}};
 const fmtDate=d=>d?new Date(d).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}):'—';
 const fmtTime=d=>d?new Date(d).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
 const truncate=(s,n=80)=>s&&s.length>n?s.slice(0,n)+'...':s||'—';
@@ -316,29 +345,42 @@ function Pag({page,total,limit,onChange}){
    ══════════════════════════════════════════════════════════════ */
 function DashboardPage(){
     const[stats,setStats]=useState(null);const[convs,setConvs]=useState(null);const[fb,setFb]=useState(null);
+    const[alerts,setAlerts]=useState(null);const[usage,setUsage]=useState(null);
     const[ld,setLd]=useState(true);const[err,setErr]=useState('');
     const chartRef=useRef(null);const chartInst=useRef(null);
 
     useEffect(()=>{(async()=>{try{
-        const[s,c,f]=await Promise.all([api.mon.stats(),api.conv.list(1,8),api.analytics.feedback(30)]);
-        setStats(s);setConvs(c);setFb(f);
+        const[s,c,f,a,u]=await Promise.all([
+            api.mon.stats(),api.conv.list(1,8),api.analytics.feedback(30),
+            api.mon.alerts().catch(()=>({total:0,alerts:[]})),
+            api.mon.usage(30).catch(()=>null),
+        ]);
+        setStats(s);setConvs(c);setFb(f);setAlerts(a);setUsage(u);
     }catch(e){setErr(e.message)}finally{setLd(false)}})()},[]);
+
+    const resolveAlert=async id=>{
+        try{await api.mon.resolveAlert(id);setAlerts(a=>({total:a.total-1,alerts:a.alerts.filter(x=>x.id!==id)}))}
+        catch(e){setErr(e.message)}
+    };
 
     useEffect(()=>{
         if(!fb||!chartRef.current)return;
         if(chartInst.current)chartInst.current.destroy();
         const trend=fb.daily_trend||[];
-        chartInst.current=new Chart(chartRef.current.getContext('2d'),{
+        const ctx=chartRef.current.getContext('2d');
+        const grad=ctx.createLinearGradient(0,0,0,220);grad.addColorStop(0,'rgba(99,102,241,.35)');grad.addColorStop(1,'rgba(99,102,241,.02)');
+        chartInst.current=new Chart(ctx,{
             type:'line',
             data:{labels:trend.map(d=>d.date),datasets:[
-                {label:'Avg Score',data:trend.map(d=>d.avg_score),borderColor:'#6366f1',backgroundColor:'rgba(99,102,241,.1)',fill:true,tension:.4,pointRadius:3,pointBackgroundColor:'#818cf8',borderWidth:2},
-                {label:'Count',data:trend.map(d=>d.count),borderColor:'#06b6d4',backgroundColor:'transparent',borderDash:[5,5],tension:.4,pointRadius:2,borderWidth:1.5,yAxisID:'y1'}
+                {label:'Avg Score',data:trend.map(d=>d.avg_score),borderColor:'#818cf8',backgroundColor:grad,fill:true,tension:.45,pointRadius:4,pointHoverRadius:6,pointBackgroundColor:'#818cf8',pointBorderColor:'#1a2236',pointBorderWidth:2,borderWidth:2.5},
+                {label:'Count',data:trend.map(d=>d.count),borderColor:'#06b6d4',backgroundColor:'transparent',borderDash:[6,3],tension:.45,pointRadius:3,pointHoverRadius:5,pointBackgroundColor:'#06b6d4',borderWidth:2,yAxisID:'y1'}
             ]},
-            options:{responsive:true,maintainAspectRatio:false,interaction:{intersect:false,mode:'index'},
-                plugins:{legend:{labels:{color:'#8b97b8',font:{size:11}}}},
-                scales:{y:{grid:{color:'#1e2a42'},ticks:{color:'#5c6a8a'},title:{display:true,text:'Score',color:'#5c6a8a'}},
-                    y1:{position:'right',grid:{drawOnChartArea:false},ticks:{color:'#5c6a8a'},title:{display:true,text:'Count',color:'#5c6a8a'}},
-                    x:{grid:{color:'#1e2a42'},ticks:{color:'#5c6a8a',maxRotation:45}}}}
+            options:{responsive:true,maintainAspectRatio:false,interaction:{intersect:false,mode:'index'},animation:{duration:600},
+                plugins:{legend:{labels:{color:'#8b97b8',font:{size:11},usePointStyle:true,padding:16}},
+                    tooltip:{backgroundColor:'#1a2236',borderColor:'#2a3655',borderWidth:1,titleColor:'#f0f2f8',bodyColor:'#8b97b8',padding:10,cornerRadius:8}},
+                scales:{y:{grid:{color:'rgba(30,42,66,.8)'},ticks:{color:'#5c6a8a',font:{size:11}},title:{display:true,text:'Score',color:'#5c6a8a',font:{size:11}}},
+                    y1:{position:'right',grid:{drawOnChartArea:false},ticks:{color:'#5c6a8a',font:{size:11}},title:{display:true,text:'Count',color:'#5c6a8a',font:{size:11}}},
+                    x:{grid:{color:'rgba(30,42,66,.5)'},ticks:{color:'#5c6a8a',maxRotation:30,font:{size:10}}}}}
         });
         return()=>{if(chartInst.current)chartInst.current.destroy()};
     },[fb]);
@@ -347,6 +389,73 @@ function DashboardPage(){
 
     return e('div',{className:'page'},
         err&&e('div',{className:'alert alert-err'},err),
+
+        /* Ops alerts banner (Item 9) */
+        alerts&&alerts.total>0&&e('div',{className:'card',style:{marginBottom:16,borderLeft:'4px solid #ef4444'}},
+            e('div',{className:'card-head'},
+                e('h3',null,'\u26a0\ufe0f  '+alerts.total+' unresolved alert'+(alerts.total===1?'':'s')),
+            ),
+            e('div',{className:'card-body'},
+                alerts.alerts.slice(0,5).map(a=>e('div',{key:a.id,style:{display:'flex',justifyContent:'space-between',gap:12,padding:'8px 0',borderBottom:'1px solid var(--border)',fontSize:12}},
+                    e('div',{style:{flex:1,minWidth:0}},
+                        e('div',{style:{color:'var(--tx)',fontWeight:600}},a.code),
+                        e('div',{style:{color:'var(--tx2)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},a.message),
+                        a.created_at&&e('div',{style:{color:'var(--tx3)',fontSize:10,marginTop:2}},fmtTime(a.created_at)),
+                    ),
+                    e('button',{onClick:()=>resolveAlert(a.id),style:{padding:'4px 10px',background:'transparent',border:'1px solid var(--border2)',color:'var(--tx2)',borderRadius:6,cursor:'pointer',fontSize:11}},'Dismiss')
+                ))
+            )
+        ),
+
+        /* LLM spend panel — only providers that bill in dollars (Item 18) */
+        usage&&(()=>{
+            const llmRows=(usage.by_provider||[]).filter(p=>p.provider!=='shopify');
+            const shopRow=(usage.by_provider||[]).find(p=>p.provider==='shopify');
+            return e('div',{className:'grid2',style:{marginBottom:16}},
+                e('div',{className:'card'},
+                    e('div',{className:'card-head'},
+                        e('h3',null,'LLM spend (last '+usage.days+' days)'),
+                        e('span',{className:'count'},'$'+usage.total_estimated_usd.toFixed(2)+' est.'),
+                    ),
+                    e('div',{className:'card-body'},
+                        llmRows.length===0?e('div',{className:'empty'},e('div',{className:'ico'},'\u25ce'),e('h4',null,'No LLM usage logged yet')):
+                        e('table',{className:'tbl'},
+                            e('thead',null,e('tr',null,e('th',null,'Provider'),e('th',null,'Calls'),e('th',null,'In tokens'),e('th',null,'Out tokens'),e('th',null,'Est. USD'))),
+                            e('tbody',null,llmRows.map(p=>e('tr',{key:p.provider},
+                                e('td',null,p.provider),
+                                e('td',null,p.calls.toLocaleString()),
+                                e('td',null,(p.input_tokens||0).toLocaleString()),
+                                e('td',null,(p.output_tokens||0).toLocaleString()),
+                                e('td',null,'$'+(p.estimated_usd_cents/100).toFixed(2)),
+                            )))
+                        )
+                    )
+                ),
+                /* Shopify doesn't bill per call — show credit-bucket health instead. */
+                e('div',{className:'card'},
+                    e('div',{className:'card-head'},
+                        e('h3',null,'Shopify API usage'),
+                        e('span',{className:'count'},(shopRow?shopRow.calls:0).toLocaleString()+' calls'),
+                    ),
+                    e('div',{className:'card-body'},
+                        !shopRow?e('div',{className:'empty'},e('div',{className:'ico'},'\u25ce'),e('h4',null,'No Shopify calls yet')):
+                        e('div',null,
+                            e('div',{className:'df',style:{marginBottom:8}},
+                                e('div',{className:'df-label'},'Calls (last '+usage.days+' days)'),
+                                e('div',{className:'df-val'},shopRow.calls.toLocaleString()),
+                            ),
+                            e('div',{className:'df',style:{marginBottom:8}},
+                                e('div',{className:'df-label'},'Lowest available-credit snapshot'),
+                                e('div',{className:'df-val'},shopRow.shopify_min_available==null?'\u2014':shopRow.shopify_min_available.toLocaleString()+' credits'),
+                            ),
+                            e('div',{style:{fontSize:11,color:'var(--tx3)',fontStyle:'italic',marginTop:8}},
+                                'Shopify throttles on a credit bucket, not a per-call fee. Lower numbers mean we got close to the limit.'
+                            ),
+                        )
+                    )
+                ),
+            );
+        })(),
 
         /* Stats cards */
         stats&&e('div',{className:'stats'},
@@ -402,12 +511,12 @@ function DashboardPage(){
 function UsersPage(){
     const[data,setData]=useState(null);const[ld,setLd]=useState(true);const[err,setErr]=useState('');
     const[page,setPage]=useState(1);const[sortBy,setSortBy]=useState('last_active');const[order,setOrder]=useState('desc');
-    const[sel,setSel]=useState(null);
+    const[sel,setSel]=useState(null);const[userConvs,setUserConvs]=useState(null);
     const load=async()=>{try{setLd(true);setErr('');setData(await api.users.list(page,20,sortBy,order))}catch(e){setErr(e.message)}finally{setLd(false)}};
     useEffect(()=>{load()},[page,sortBy,order]);
     const doSort=col=>{if(sortBy===col)setOrder(order==='asc'?'desc':'asc');else{setSortBy(col);setOrder('desc')}setPage(1)};
     const arrow=col=>sortBy===col?(order==='asc'?' \u2191':' \u2193'):'';
-    const openUser=async id=>{try{setSel(await api.users.get(id))}catch(e){setErr(e.message)}};
+    const openUser=async id=>{try{setUserConvs(null);const[u,c]=await Promise.all([api.users.get(id),api.conv.list(1,50,{user_id:id})]);setSel(u);setUserConvs(c.conversations||[])}catch(e){setErr(e.message)}};
 
     if(ld&&!data)return e('div',{className:'loading'},e('div',{className:'spin'}));
     return e('div',{className:'page'},
@@ -466,6 +575,7 @@ function UsersPage(){
                         e('div',{className:'df'},e('div',{className:'df-label'},'Joined'),e('div',{className:'df-val'},fmtTime(sel.created_at))),
                         e('div',{className:'df'},e('div',{className:'df-label'},'Last Active'),e('div',{className:'df-val'},fmtTime(sel.last_active))),
                     ),
+                    e(UserActivityChart,{convs:userConvs}),
                 )
             )
         )
@@ -489,8 +599,15 @@ function ConversationsPage(){
 
         /* Filters */
         e('div',{className:'filters'},
+            e('div',{className:'flt',style:{flex:'1 1 260px'}},e('label',null,'Search'),e('input',{type:'text',placeholder:'Search question + response\u2026',value:filters.search||'',onChange:v=>setF('search',v.target.value)})),
             e('div',{className:'flt'},e('label',null,'Channel'),e('select',{value:filters.channel||'',onChange:v=>setF('channel',v.target.value)},e('option',{value:''},'All'),e('option',{value:'telegram'},'Telegram'),e('option',{value:'whatsapp'},'WhatsApp'))),
             e('div',{className:'flt'},e('label',null,'Query Type'),e('input',{type:'text',placeholder:'e.g. sales',value:filters.query_type||'',onChange:v=>setF('query_type',v.target.value)})),
+            e('div',{className:'flt'},e('label',null,'Min score'),e('select',{value:filters.min_score||'',onChange:v=>setF('min_score',v.target.value)},
+                e('option',{value:''},'Any'),
+                e('option',{value:'0.5'},'\u2265 +0.5 (good)'),
+                e('option',{value:'0'},'\u2265 0 (neutral+)'),
+                e('option',{value:'-0.5'},'\u2265 -0.5 (mixed)'),
+            )),
             e('div',{className:'flt'},e('label',null,'From'),e('input',{type:'date',value:filters.date_from||'',onChange:v=>setF('date_from',v.target.value)})),
             e('div',{className:'flt'},e('label',null,'To'),e('input',{type:'date',value:filters.date_to||'',onChange:v=>setF('date_to',v.target.value)})),
             e('button',{className:'btn btn-ghost btn-sm',onClick:()=>{setFilters({});setPage(1)}},'\u21BA Clear'),
@@ -545,16 +662,12 @@ function ConversationsPage(){
                         ),
                         e('div',{className:'chat-bubble chat-bot'},
                             e('span',{className:'chat-label bot'},'Bot Response'),
-                            sel.response
+                            e(BotResponseWithCharts,{response:sel.response,toolCallsJson:sel.tool_calls_json})
                         ),
                     ),
 
-                    /* Tool calls */
-                    sel.tool_calls_json&&e('div',{style:{marginBottom:16}},
-                        e('div',{className:'df-label'},'Tool Calls'),
-                        e('pre',{style:{background:'var(--bg)',padding:12,borderRadius:6,fontSize:11,color:'var(--cyan)',overflowX:'auto',border:'1px solid var(--border)'}},
-                            typeof sel.tool_calls_json==='string'?sel.tool_calls_json:JSON.stringify(sel.tool_calls_json,null,2))
-                    ),
+                    /* Tool calls — structured inspector */
+                    sel.tool_calls_json&&e(ToolCallsInspector,{raw:sel.tool_calls_json}),
 
                     /* Quality score + multi-factor breakdown */
                     sel.response_quality_score!=null&&e('div',{style:{marginBottom:16}},
@@ -579,6 +692,182 @@ function ConversationsPage(){
                 )
             )
         )
+    )
+}
+
+/* ── ToolCallsInspector: structured per-call view ── */
+function ToolCallsInspector({raw}){
+    const calls=(()=>{
+        if(!raw)return[];
+        if(Array.isArray(raw))return raw;
+        if(typeof raw==='string'){try{const p=JSON.parse(raw);return Array.isArray(p)?p:[]}catch(_){return[]}}
+        return[];
+    })();
+    if(calls.length===0)return null;
+
+    const totalMs=calls.reduce((a,c)=>a+(c.time_ms||0),0);
+    const successCount=calls.filter(c=>c.success!==false).length;
+
+    return e('div',{style:{marginBottom:16}},
+        e('div',{className:'df-label',style:{display:'flex',justifyContent:'space-between',alignItems:'center'}},
+            e('span',null,'Tool Calls ('+calls.length+')'),
+            e('span',{style:{fontSize:11,color:'var(--tx3)',textTransform:'none',letterSpacing:'normal'}},
+                successCount+'/'+calls.length+' succeeded \u00b7 '+totalMs+'ms total')
+        ),
+        e('div',{style:{display:'flex',flexDirection:'column',gap:8}},
+            calls.map((c,i)=>{
+                const ok=c.success!==false;
+                const q=c.params?.query||c.input?.query||'';
+                return e('div',{key:i,style:{padding:10,border:'1px solid var(--border)',borderLeft:'3px solid '+(ok?'#10b981':'#ef4444'),borderRadius:6,background:'var(--bg)'}},
+                    e('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}},
+                        e('div',null,
+                            e('span',{style:{fontWeight:700,fontSize:12,color:'var(--tx)'}},c.tool||c.name||'unknown'),
+                            c.time_ms!=null&&e('span',{style:{marginLeft:8,fontSize:11,color:'var(--tx3)'}},c.time_ms+'ms'),
+                        ),
+                        e('span',{className:'badge '+(ok?'badge-ok':'badge-err'),style:{fontSize:10}},ok?'OK':'FAIL')
+                    ),
+                    q&&e('pre',{style:{background:'var(--bg2)',padding:8,borderRadius:4,fontSize:11,color:'var(--cyan)',overflowX:'auto',margin:0,whiteSpace:'pre-wrap',wordBreak:'break-word'}},q),
+                    c.error&&e('div',{style:{marginTop:6,padding:8,background:'rgba(239,68,68,.08)',border:'1px solid rgba(239,68,68,.2)',borderRadius:4,fontSize:11,color:'#fca5a5'}},c.error)
+                );
+            })
+        )
+    );
+}
+
+/* ── InlineChart: renders chart params as a Chart.js canvas ── */
+function InlineChart({params}){
+    const ref=useRef(null);const inst=useRef(null);
+    useEffect(()=>{
+        if(!ref.current||!params)return;
+        if(inst.current)inst.current.destroy();
+        const{chart_type='bar',labels=[],values=[],title,y_axis_label}=params;
+        const nums=values.map(Number);
+        const isHoriz=chart_type==='horizontal_bar';
+        const isPie=chart_type==='pie';
+        const type=isPie?'doughnut':isHoriz?'bar':chart_type;
+        const ctx=ref.current.getContext('2d');
+        let bg;
+        if(isPie)bg=['rgba(99,102,241,.85)','rgba(6,182,212,.85)','rgba(16,185,129,.85)','rgba(245,158,11,.85)','rgba(244,63,94,.85)','rgba(167,139,250,.85)','rgba(251,146,60,.85)','rgba(232,121,249,.85)'];
+        else if(type==='line'){const g=ctx.createLinearGradient(0,0,0,200);g.addColorStop(0,'rgba(99,102,241,.4)');g.addColorStop(1,'rgba(99,102,241,.02)');bg=g}
+        else bg='rgba(99,102,241,.8)';
+        inst.current=new Chart(ctx,{type,
+            data:{labels,datasets:[{
+                label:y_axis_label||title||'',data:nums,backgroundColor:bg,
+                borderColor:type==='line'?'#818cf8':undefined,
+                borderRadius:type==='bar'?5:undefined,borderSkipped:false,
+                fill:type==='line',tension:type==='line'?.4:undefined,
+                pointRadius:type==='line'?4:undefined,
+                pointBackgroundColor:type==='line'?'#818cf8':undefined,
+                pointBorderColor:type==='line'?'#1a2236':undefined,pointBorderWidth:type==='line'?2:undefined,
+                borderWidth:2,hoverOffset:isPie?4:undefined
+            }]},
+            options:{responsive:true,maintainAspectRatio:false,indexAxis:isHoriz?'y':'x',animation:{duration:500},
+                plugins:{
+                    legend:{display:isPie,position:'right',labels:{color:'#8b97b8',font:{size:11},padding:10,usePointStyle:true}},
+                    title:{display:!!title,text:title,color:'#f0f2f8',font:{size:13,weight:'600'},padding:{bottom:12}},
+                    tooltip:{backgroundColor:'#1a2236',borderColor:'#2a3655',borderWidth:1,titleColor:'#f0f2f8',bodyColor:'#8b97b8',padding:10,cornerRadius:8}
+                },
+                scales:isPie?{}:{
+                    x:{grid:{color:isHoriz?'rgba(30,42,66,.8)':'rgba(0,0,0,0)'},ticks:{color:'#5c6a8a',font:{size:10}},border:{dash:isHoriz?[4,4]:undefined}},
+                    y:{grid:{color:isHoriz?'rgba(0,0,0,0)':'rgba(30,42,66,.8)'},ticks:{color:'#5c6a8a',font:{size:10}},
+                        title:y_axis_label&&!isHoriz?{display:true,text:y_axis_label,color:'#5c6a8a',font:{size:10}}:undefined,
+                        border:{dash:isHoriz?undefined:[4,4]}}}}
+        });
+        return()=>{if(inst.current)inst.current.destroy()};
+    },[params]);
+    const h=params&&params.chart_type==='horizontal_bar'?Math.max(180,(params.labels||[]).length*32+60):240;
+    return e('div',{style:{height:h+'px',position:'relative',margin:'14px 0',background:'rgba(0,0,0,.2)',borderRadius:8,padding:'8px 4px',border:'1px solid var(--border)'}},e('canvas',{ref}));
+}
+
+/* ── BotResponseWithCharts: splits [CHART:N] markers and renders real charts ── */
+function BotResponseWithCharts({response,toolCallsJson}){
+    let charts=[];
+    try{const calls=JSON.parse(toolCallsJson||'[]');charts=calls.filter(c=>c.tool==='generate_chart'&&c.success!==false).map(c=>c.params)}catch(_){}
+    const hasTags=/\[CHART:\d+\]/.test(response||'');
+    if(!hasTags||!charts.length)return e('div',{className:'md-content',dangerouslySetInnerHTML:{__html:renderMd(response||'')}});
+    const parts=[];const re=/\[CHART:(\d+)\]/g;let last=0,m;
+    while((m=re.exec(response))!==null){if(m.index>last)parts.push({k:'t',v:response.slice(last,m.index)});parts.push({k:'c',v:parseInt(m[1])});last=m.index+m[0].length}
+    if(last<response.length)parts.push({k:'t',v:response.slice(last)});
+    return e('div',null,parts.map((p,i)=>{
+        if(p.k==='t'){const txt=(p.v||'').trim();if(!txt)return null;return e('div',{key:i,className:'md-content',style:{marginBottom:8},dangerouslySetInnerHTML:{__html:renderMd(txt)}})}
+        const cp=charts[p.v];
+        if(!cp)return e('div',{key:i,style:{fontSize:11,color:'var(--tx3)',padding:'4px 0',fontStyle:'italic'}},'[Chart '+p.v+' not available]');
+        return e(InlineChart,{key:i,params:cp});
+    }));
+}
+
+/* ── UserActivityChart: quality trend + query type mix for a user ── */
+function UserActivityChart({convs}){
+    const qualRef=useRef(null);const typeRef=useRef(null);
+    const qualInst=useRef(null);const typeInst=useRef(null);
+    useEffect(()=>{
+        if(!convs||!convs.length||!qualRef.current)return;
+        if(qualInst.current)qualInst.current.destroy();
+        const items=[...convs].reverse();
+        const scored=items.filter(c=>c.response_quality_score!=null);
+        if(!scored.length)return;
+        const ctx=qualRef.current.getContext('2d');
+        const grad=ctx.createLinearGradient(0,0,0,130);grad.addColorStop(0,'rgba(99,102,241,.4)');grad.addColorStop(1,'rgba(99,102,241,.02)');
+        qualInst.current=new Chart(ctx,{type:'line',
+            data:{labels:scored.map((_,i)=>'#'+(i+1)),datasets:[{label:'Quality',data:scored.map(c=>c.response_quality_score),
+                borderColor:'#818cf8',backgroundColor:grad,fill:true,tension:.4,pointRadius:4,pointHoverRadius:6,
+                pointBackgroundColor:scored.map(c=>c.response_quality_score>0?'#10b981':c.response_quality_score<0?'#f43f5e':'#f59e0b'),
+                pointBorderColor:'#1a2236',pointBorderWidth:2,borderWidth:2}]},
+            options:{responsive:true,maintainAspectRatio:false,animation:{duration:400},
+                plugins:{legend:{display:false},tooltip:{backgroundColor:'#1a2236',borderColor:'#2a3655',borderWidth:1,titleColor:'#f0f2f8',bodyColor:'#8b97b8',padding:8,cornerRadius:8,callbacks:{title:c=>'Conversation '+c[0].label}}},
+                scales:{y:{grid:{color:'rgba(30,42,66,.8)'},ticks:{color:'#5c6a8a',font:{size:10}},suggestedMin:-1,suggestedMax:1},x:{grid:{display:false},ticks:{color:'#5c6a8a',font:{size:10}}}}}
+        });
+        return()=>{if(qualInst.current)qualInst.current.destroy()};
+    },[convs]);
+    useEffect(()=>{
+        if(!convs||!convs.length||!typeRef.current)return;
+        if(typeInst.current)typeInst.current.destroy();
+        const counts={};convs.forEach(c=>{if(c.query_type)counts[c.query_type]=(counts[c.query_type]||0)+1});
+        const labels=Object.keys(counts);if(!labels.length)return;
+        typeInst.current=new Chart(typeRef.current.getContext('2d'),{type:'doughnut',
+            data:{labels,datasets:[{data:Object.values(counts),
+                backgroundColor:['rgba(99,102,241,.85)','rgba(6,182,212,.85)','rgba(16,185,129,.85)','rgba(245,158,11,.85)','rgba(244,63,94,.85)','rgba(167,139,250,.85)'],
+                borderColor:'#111827',borderWidth:2,hoverOffset:4}]},
+            options:{responsive:true,maintainAspectRatio:false,cutout:'55%',animation:{duration:400},
+                plugins:{legend:{position:'right',labels:{color:'#8b97b8',font:{size:10},padding:8,usePointStyle:true}},
+                    tooltip:{backgroundColor:'#1a2236',borderColor:'#2a3655',borderWidth:1,titleColor:'#f0f2f8',bodyColor:'#8b97b8',padding:8,cornerRadius:8}}}
+        });
+        return()=>{if(typeInst.current)typeInst.current.destroy()};
+    },[convs]);
+    if(!convs||!convs.length)return null;
+    return e('div',{style:{marginTop:18,paddingTop:16,borderTop:'1px solid var(--border)'}},
+        e('div',{style:{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'0.8px',color:'var(--tx3)',marginBottom:12}},'Activity Charts'),
+        e('div',{className:'grid2'},
+            e('div',null,e('div',{style:{fontSize:11,color:'var(--tx3)',marginBottom:6}},'Quality Score Trend'),e('div',{style:{height:140,position:'relative'}},e('canvas',{ref:qualRef}))),
+            e('div',null,e('div',{style:{fontSize:11,color:'var(--tx3)',marginBottom:6}},'Query Type Mix'),e('div',{style:{height:140,position:'relative'}},e('canvas',{ref:typeRef})))
+        )
+    )
+}
+
+/* ── SessionQualityChart: per-message quality bar chart ── */
+function SessionQualityChart({conversations}){
+    const chartRef=useRef(null);const chartInst=useRef(null);
+    const scored=(conversations||[]).filter(c=>c.response_quality_score!=null);
+    useEffect(()=>{
+        if(!scored.length||!chartRef.current)return;
+        if(chartInst.current)chartInst.current.destroy();
+        chartInst.current=new Chart(chartRef.current.getContext('2d'),{type:'bar',
+            data:{labels:scored.map((_,i)=>'Msg '+(i+1)),datasets:[{label:'Quality',
+                data:scored.map(c=>c.response_quality_score),
+                backgroundColor:scored.map(c=>c.response_quality_score>0?'rgba(16,185,129,.8)':c.response_quality_score<0?'rgba(244,63,94,.75)':'rgba(245,158,11,.8)'),
+                borderRadius:5,borderSkipped:false}]},
+            options:{responsive:true,maintainAspectRatio:false,animation:{duration:400},
+                plugins:{legend:{display:false},tooltip:{backgroundColor:'#1a2236',borderColor:'#2a3655',borderWidth:1,titleColor:'#f0f2f8',bodyColor:'#8b97b8',padding:8,cornerRadius:8}},
+                scales:{y:{grid:{color:'rgba(30,42,66,.8)'},ticks:{color:'#5c6a8a',font:{size:10}},suggestedMin:-1,suggestedMax:1,title:{display:true,text:'Score',color:'#5c6a8a',font:{size:10}}},
+                    x:{grid:{display:false},ticks:{color:'#5c6a8a',font:{size:10}}}}}
+        });
+        return()=>{if(chartInst.current)chartInst.current.destroy()};
+    },[conversations]);
+    if(!scored.length)return null;
+    return e('div',{className:'card',style:{marginTop:16}},
+        e('div',{className:'card-head'},e('h3',null,'Response Quality by Message'),
+            e('span',{className:'count'},scored.length+' scored')),
+        e('div',{style:{height:180,padding:'12px 20px 8px',position:'relative'}},e('canvas',{ref:chartRef}))
     )
 }
 
@@ -635,28 +924,44 @@ function SessionsPage(){
             e('button',{className:'btn btn-ghost btn-sm',onClick:()=>setSel(null),style:{marginBottom:16}},'\u2190 Back to Sessions'),
             selLd?e('div',{className:'loading'},e('div',{className:'spin'})):
             sel&&e('div',null,
-                /* Session header */
-                e('div',{className:'card'},
-                    e('div',{className:'card-head'},
-                        e('h3',null,'Session #'+sel.id+' — '+(sel.user_display_name||'User #'+sel.user_id)),
-                        e('div',{style:{display:'flex',gap:8,alignItems:'center'}},
-                            chBadge(sel.channel_type),
-                            sel.primary_intent&&e('span',{className:'badge badge-q'},sel.primary_intent),
-                            e('span',{style:{fontSize:12,color:'var(--tx2)'}},sel.message_count+' messages'),
-                        )
-                    ),
-                    e('div',{className:'card-body'},
-                        e('div',{className:'grid3'},
-                            e('div',{className:'df'},e('div',{className:'df-label'},'Started'),e('div',{className:'df-val'},fmtTime(sel.started_at))),
-                            e('div',{className:'df'},e('div',{className:'df-label'},'Last Message'),e('div',{className:'df-val'},fmtTime(sel.last_message_at))),
-                            e('div',{className:'df'},e('div',{className:'df-label'},'Ended'),e('div',{className:'df-val'},sel.ended_at?fmtTime(sel.ended_at):e('span',{className:'badge badge-ok'},'Active'))),
+                /* Session header with duration + avg quality (Item: session summary) */
+                (()=>{
+                    const durationText=(()=>{
+                        if(!sel.started_at||!sel.last_message_at)return '—';
+                        const mins=Math.round((new Date(sel.last_message_at)-new Date(sel.started_at))/60000);
+                        if(mins<1)return '<1m';
+                        if(mins<60)return mins+'m';
+                        return Math.floor(mins/60)+'h '+(mins%60)+'m';
+                    })();
+                    const scores=(sel.conversations||[]).map(c=>c.response_quality_score).filter(s=>s!=null);
+                    const avgScore=scores.length?(scores.reduce((a,b)=>a+b,0)/scores.length):null;
+                    return e('div',{className:'card'},
+                        e('div',{className:'card-head'},
+                            e('h3',null,'Session #'+sel.id+' \u2014 '+(sel.user_display_name||'User #'+sel.user_id)),
+                            e('div',{style:{display:'flex',gap:8,alignItems:'center'}},
+                                chBadge(sel.channel_type),
+                                sel.primary_intent&&e('span',{className:'badge badge-q'},sel.primary_intent),
+                            )
                         ),
-                        sel.session_summary&&e('div',{style:{marginTop:12}},
-                            e('div',{className:'df-label'},'Session Summary'),
-                            e('div',{className:'df-val',style:{fontStyle:'italic',color:'var(--tx2)'}},sel.session_summary)
+                        e('div',{className:'card-body'},
+                            e('div',{className:'stats',style:{marginBottom:12}},
+                                e('div',{className:'stat'},e('div',{className:'stat-label'},'Messages'),e('div',{className:'stat-val'},sel.message_count)),
+                                e('div',{className:'stat cyan'},e('div',{className:'stat-label'},'Duration'),e('div',{className:'stat-val'},durationText)),
+                                e('div',{className:'stat green'},e('div',{className:'stat-label'},'Avg quality'),e('div',{className:'stat-val'},avgScore==null?'\u2014':avgScore.toFixed(2)),scores.length>0&&e('div',{className:'stat-sub'},'from '+scores.length+' scored')),
+                                e('div',{className:'stat'},e('div',{className:'stat-label'},'State'),e('div',{className:'stat-val',style:{fontSize:14}},sel.ended_at?'Ended':'Active')),
+                            ),
+                            e('div',{className:'grid3'},
+                                e('div',{className:'df'},e('div',{className:'df-label'},'Started'),e('div',{className:'df-val'},fmtTime(sel.started_at))),
+                                e('div',{className:'df'},e('div',{className:'df-label'},'Last Message'),e('div',{className:'df-val'},fmtTime(sel.last_message_at))),
+                                e('div',{className:'df'},e('div',{className:'df-label'},'Ended'),e('div',{className:'df-val'},sel.ended_at?fmtTime(sel.ended_at):e('span',{className:'badge badge-ok'},'Active'))),
+                            ),
+                            sel.session_summary&&e('div',{style:{marginTop:12}},
+                                e('div',{className:'df-label'},'Session Summary'),
+                                e('div',{className:'df-val md-content',style:{color:'var(--tx2)'},dangerouslySetInnerHTML:{__html:renderMd(sel.session_summary)}})
+                            )
                         )
-                    )
-                ),
+                    );
+                })(),
 
                 /* Chat thread */
                 e('div',{className:'card',style:{marginTop:16}},
@@ -681,7 +986,7 @@ function SessionsPage(){
                                 /* Bot response bubble */
                                 e('div',{className:'chat-bubble chat-bot'},
                                     e('span',{className:'chat-label bot'},'\u2022 Bot'),
-                                    conv.response
+                                    e(BotResponseWithCharts,{response:conv.response,toolCallsJson:conv.tool_calls_json})
                                 ),
                                 /* Tool calls if any */
                                 conv.tool_calls_json&&e('details',{style:{marginTop:8}},
@@ -705,6 +1010,7 @@ function SessionsPage(){
                         :e('div',{className:'empty'},e('h4',null,'No messages in this session'))
                     )
                 ),
+                e(SessionQualityChart,{conversations:sel.conversations||[]}),
             )
         )
     )
@@ -728,8 +1034,12 @@ function AnalyticsPage(){
     useEffect(()=>{if(!fb||!fbChartRef.current)return;if(fbInst.current)fbInst.current.destroy();
         const d=fb.distribution||{};
         fbInst.current=new Chart(fbChartRef.current.getContext('2d'),{type:'doughnut',
-            data:{labels:Object.keys(d).map(k=>k.replace(/_/g,' ')),datasets:[{data:Object.values(d),backgroundColor:['#10b981','#6366f1','#f43f5e','#f59e0b','#06b6d4','#a78bfa'],borderColor:'#111827',borderWidth:2}]},
-            options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'right',labels:{color:'#8b97b8',font:{size:11},padding:12}}}}
+            data:{labels:Object.keys(d).map(k=>k.replace(/_/g,' ')),datasets:[{data:Object.values(d),
+                backgroundColor:['rgba(16,185,129,.85)','rgba(99,102,241,.85)','rgba(244,63,94,.85)','rgba(245,158,11,.85)','rgba(6,182,212,.85)','rgba(167,139,250,.85)'],
+                borderColor:'#111827',borderWidth:2,hoverOffset:6}]},
+            options:{responsive:true,maintainAspectRatio:false,cutout:'60%',animation:{duration:600},
+                plugins:{legend:{position:'right',labels:{color:'#8b97b8',font:{size:11},padding:14,usePointStyle:true,pointStyleWidth:10}},
+                    tooltip:{backgroundColor:'#1a2236',borderColor:'#2a3655',borderWidth:1,titleColor:'#f0f2f8',bodyColor:'#8b97b8',padding:10,cornerRadius:8}}}
         });return()=>{if(fbInst.current)fbInst.current.destroy()};
     },[fb]);
 
@@ -738,11 +1048,14 @@ function AnalyticsPage(){
         const chs=ch.channels||[];
         chInst.current=new Chart(chChartRef.current.getContext('2d'),{type:'bar',
             data:{labels:chs.map(c=>c.channel),datasets:[
-                {label:'Conversations',data:chs.map(c=>c.conversation_count),backgroundColor:'#6366f1',borderRadius:4},
-                {label:'Users',data:chs.map(c=>c.unique_users),backgroundColor:'#06b6d4',borderRadius:4}
+                {label:'Conversations',data:chs.map(c=>c.conversation_count),backgroundColor:'rgba(99,102,241,.8)',borderRadius:6,borderSkipped:false},
+                {label:'Users',data:chs.map(c=>c.unique_users),backgroundColor:'rgba(6,182,212,.8)',borderRadius:6,borderSkipped:false}
             ]},
-            options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#8b97b8'}}},
-                scales:{y:{grid:{color:'#1e2a42'},ticks:{color:'#5c6a8a'}},x:{grid:{color:'#1e2a42'},ticks:{color:'#5c6a8a'}}}}
+            options:{responsive:true,maintainAspectRatio:false,animation:{duration:600},
+                plugins:{legend:{labels:{color:'#8b97b8',usePointStyle:true,font:{size:11}}},
+                    tooltip:{backgroundColor:'#1a2236',borderColor:'#2a3655',borderWidth:1,titleColor:'#f0f2f8',bodyColor:'#8b97b8',padding:10,cornerRadius:8}},
+                scales:{y:{grid:{color:'rgba(30,42,66,.8)'},ticks:{color:'#5c6a8a',font:{size:11}},border:{dash:[4,4]}},
+                    x:{grid:{display:false},ticks:{color:'#5c6a8a',font:{size:11}}}}}
         });return()=>{if(chInst.current)chInst.current.destroy()};
     },[ch]);
 
@@ -750,11 +1063,14 @@ function AnalyticsPage(){
     useEffect(()=>{if(!tools||!tools.length||!toolChartRef.current)return;if(toolInst.current)toolInst.current.destroy();
         toolInst.current=new Chart(toolChartRef.current.getContext('2d'),{type:'bar',
             data:{labels:tools.map(t=>t.tool_name),datasets:[
-                {label:'Success',data:tools.map(t=>t.success_count),backgroundColor:'#10b981',borderRadius:4},
-                {label:'Failure',data:tools.map(t=>t.failure_count),backgroundColor:'#f43f5e',borderRadius:4}
+                {label:'Success',data:tools.map(t=>t.success_count),backgroundColor:'rgba(16,185,129,.8)',borderRadius:4,borderSkipped:false},
+                {label:'Failure',data:tools.map(t=>t.failure_count),backgroundColor:'rgba(244,63,94,.75)',borderRadius:4,borderSkipped:false}
             ]},
-            options:{responsive:true,maintainAspectRatio:false,indexAxis:'y',plugins:{legend:{labels:{color:'#8b97b8'}}},
-                scales:{x:{stacked:true,grid:{color:'#1e2a42'},ticks:{color:'#5c6a8a'}},y:{stacked:true,grid:{color:'#1e2a42'},ticks:{color:'#5c6a8a',font:{size:11}}}}}
+            options:{responsive:true,maintainAspectRatio:false,indexAxis:'y',animation:{duration:600},
+                plugins:{legend:{labels:{color:'#8b97b8',usePointStyle:true,font:{size:11}}},
+                    tooltip:{backgroundColor:'#1a2236',borderColor:'#2a3655',borderWidth:1,titleColor:'#f0f2f8',bodyColor:'#8b97b8',padding:10,cornerRadius:8}},
+                scales:{x:{stacked:true,grid:{color:'rgba(30,42,66,.8)'},ticks:{color:'#5c6a8a',font:{size:11}},border:{dash:[4,4]}},
+                    y:{stacked:true,grid:{display:false},ticks:{color:'#8b97b8',font:{size:11}}}}}
         });return()=>{if(toolInst.current)toolInst.current.destroy()};
     },[tools]);
 
