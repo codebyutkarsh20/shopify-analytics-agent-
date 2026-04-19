@@ -407,26 +407,55 @@ function DashboardPage(){
             )
         ),
 
-        /* Cost panel (Item 18) */
-        usage&&e('div',{className:'card',style:{marginBottom:16}},
-            e('div',{className:'card-head'},
-                e('h3',null,'API spend (last '+usage.days+' days)'),
-                e('span',{className:'count'},'$'+usage.total_estimated_usd.toFixed(2)+' est.'),
-            ),
-            e('div',{className:'card-body'},
-                usage.by_provider.length===0?e('div',{className:'empty'},e('div',{className:'ico'},'\u25ce'),e('h4',null,'No usage logged yet')):
-                e('table',{className:'tbl'},
-                    e('thead',null,e('tr',null,e('th',null,'Provider'),e('th',null,'Calls'),e('th',null,'In tokens'),e('th',null,'Out tokens'),e('th',null,'Est. USD'))),
-                    e('tbody',null,usage.by_provider.map(p=>e('tr',{key:p.provider},
-                        e('td',null,p.provider),
-                        e('td',null,p.calls.toLocaleString()),
-                        e('td',null,(p.input_tokens||0).toLocaleString()),
-                        e('td',null,(p.output_tokens||0).toLocaleString()),
-                        e('td',null,'$'+(p.estimated_usd_cents/100).toFixed(2)),
-                    )))
-                )
-            )
-        ),
+        /* LLM spend panel — only providers that bill in dollars (Item 18) */
+        usage&&(()=>{
+            const llmRows=(usage.by_provider||[]).filter(p=>p.provider!=='shopify');
+            const shopRow=(usage.by_provider||[]).find(p=>p.provider==='shopify');
+            return e('div',{className:'grid2',style:{marginBottom:16}},
+                e('div',{className:'card'},
+                    e('div',{className:'card-head'},
+                        e('h3',null,'LLM spend (last '+usage.days+' days)'),
+                        e('span',{className:'count'},'$'+usage.total_estimated_usd.toFixed(2)+' est.'),
+                    ),
+                    e('div',{className:'card-body'},
+                        llmRows.length===0?e('div',{className:'empty'},e('div',{className:'ico'},'\u25ce'),e('h4',null,'No LLM usage logged yet')):
+                        e('table',{className:'tbl'},
+                            e('thead',null,e('tr',null,e('th',null,'Provider'),e('th',null,'Calls'),e('th',null,'In tokens'),e('th',null,'Out tokens'),e('th',null,'Est. USD'))),
+                            e('tbody',null,llmRows.map(p=>e('tr',{key:p.provider},
+                                e('td',null,p.provider),
+                                e('td',null,p.calls.toLocaleString()),
+                                e('td',null,(p.input_tokens||0).toLocaleString()),
+                                e('td',null,(p.output_tokens||0).toLocaleString()),
+                                e('td',null,'$'+(p.estimated_usd_cents/100).toFixed(2)),
+                            )))
+                        )
+                    )
+                ),
+                /* Shopify doesn't bill per call — show credit-bucket health instead. */
+                e('div',{className:'card'},
+                    e('div',{className:'card-head'},
+                        e('h3',null,'Shopify API usage'),
+                        e('span',{className:'count'},(shopRow?shopRow.calls:0).toLocaleString()+' calls'),
+                    ),
+                    e('div',{className:'card-body'},
+                        !shopRow?e('div',{className:'empty'},e('div',{className:'ico'},'\u25ce'),e('h4',null,'No Shopify calls yet')):
+                        e('div',null,
+                            e('div',{className:'df',style:{marginBottom:8}},
+                                e('div',{className:'df-label'},'Calls (last '+usage.days+' days)'),
+                                e('div',{className:'df-val'},shopRow.calls.toLocaleString()),
+                            ),
+                            e('div',{className:'df',style:{marginBottom:8}},
+                                e('div',{className:'df-label'},'Lowest available-credit snapshot'),
+                                e('div',{className:'df-val'},shopRow.shopify_min_available==null?'\u2014':shopRow.shopify_min_available.toLocaleString()+' credits'),
+                            ),
+                            e('div',{style:{fontSize:11,color:'var(--tx3)',fontStyle:'italic',marginTop:8}},
+                                'Shopify throttles on a credit bucket, not a per-call fee. Lower numbers mean we got close to the limit.'
+                            ),
+                        )
+                    )
+                ),
+            );
+        })(),
 
         /* Stats cards */
         stats&&e('div',{className:'stats'},
