@@ -53,6 +53,48 @@ class SessionManager:
             min_gap=self.min_gap_seconds,
         )
 
+    def close_stale_sessions(self) -> int:
+        """Close every active session whose last_message_at is older than
+        the hard timeout. Generates a summary per closed session.
+
+        Previously, sessions only ended when the SAME user sent another
+        message that triggered a boundary. If a user walked away, their
+        session stayed 'active' forever — no ended_at, no summary. This
+        sweep runs on startup and periodically so idle sessions get
+        properly closed even if the user never comes back.
+
+        Returns the number of sessions closed.
+        """
+        try:
+            cutoff = now_ist() - timedelta(seconds=self.hard_timeout_seconds)
+            stale = self.db_ops.get_active_sessions_before(cutoff)
+            if not stale:
+                return 0
+            closed = 0
+            for session in stale:
+                try:
+                    summary = self._generate_session_summary(session.id)
+                    self.db_ops.end_session(
+                        session_id=session.id,
+                        summary=summary,
+                    )
+                    closed += 1
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to close stale session",
+                        session_id=session.id,
+                        error=str(exc),
+                    )
+            logger.info(
+                "Stale session sweep complete",
+                closed=closed,
+                cutoff_seconds=self.hard_timeout_seconds,
+            )
+            return closed
+        except Exception as exc:
+            logger.warning("Stale session sweep failed", error=str(exc))
+            return 0
+
     def get_or_create_session(
         self,
         user_id: int,

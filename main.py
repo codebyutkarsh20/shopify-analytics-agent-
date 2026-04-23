@@ -106,6 +106,12 @@ class ShopifyAnalyticsBot:
         insight_aggregator = InsightAggregator(db_ops)
         logger.info("Learning system components initialized")
 
+        # Close any sessions that went idle while the bot was down, so they
+        # don't linger as 'active' forever without an ended_at / summary.
+        closed = session_manager.close_stale_sessions()
+        if closed:
+            logger.info("Closed stale sessions on startup", count=closed)
+
         # Initialize channel adapter
         telegram_adapter = TelegramAdapter()
         logger.info("Telegram adapter initialized")

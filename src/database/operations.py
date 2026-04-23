@@ -1328,6 +1328,29 @@ class DatabaseOperations:
         finally:
             session.close()
 
+    def get_active_sessions_before(self, cutoff: datetime) -> List[Session]:
+        """Return active sessions whose last activity was before ``cutoff``.
+
+        Used by SessionManager.close_stale_sessions to sweep idle sessions
+        that never got ended_at because the user didn't come back.
+        """
+        session = self.get_session()
+        try:
+            stmt = (
+                select(Session)
+                .where(
+                    and_(
+                        Session.ended_at.is_(None),
+                        func.coalesce(
+                            Session.last_message_at, Session.started_at
+                        ) < cutoff,
+                    )
+                )
+            )
+            return list(session.execute(stmt).scalars().all())
+        finally:
+            session.close()
+
     def end_session(
         self,
         session_id: int,

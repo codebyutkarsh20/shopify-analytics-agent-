@@ -506,26 +506,38 @@ class MessageHandler:
         """Check if it's time to run periodic insight aggregation.
 
         Increments interaction counter and triggers aggregation when
-        the configured interval is reached.
+        the configured interval is reached. Also sweeps stale sessions
+        at the same cadence so idle sessions get closed even without
+        a bot restart.
         """
-        if not self.insight_aggregator:
-            return
-
         self._interaction_count += 1
 
-        if self._interaction_count >= self._aggregation_interval:
+        if self._interaction_count < self._aggregation_interval:
+            return
+
+        # Periodic stale-session sweep (Item: session-closure fix).
+        if self.session_manager:
+            try:
+                closed = self.session_manager.close_stale_sessions()
+                if closed:
+                    logger.info("Closed stale sessions", count=closed)
+            except Exception as e:
+                logger.warning("Stale session sweep failed", error=str(e))
+
+        if self.insight_aggregator:
             try:
                 logger.info(
                     "Running periodic insight aggregation",
                     interaction_count=self._interaction_count,
                 )
                 self.insight_aggregator.run_aggregation()
-                self._interaction_count = 0
             except Exception as e:
                 logger.warning(
                     "Insight aggregation failed",
                     error=str(e),
                 )
+
+        self._interaction_count = 0
 
     # ── Chart marker pattern: [CHART:0], [CHART:1], etc. ──────────
     _CHART_MARKER_RE = re.compile(r"\[CHART:(\d+)\]")
