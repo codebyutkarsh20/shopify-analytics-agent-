@@ -485,9 +485,15 @@ class ShopifyGraphQLClient:
                 break
             cursor = page_info.get("endCursor")
 
-            # Safety limit: don't fetch more than 20 pages (5000 products)
-            if pages_fetched >= 20:
-                logger.warning("Hit pagination safety limit for price sort")
+            # Safety limit: 80 pages = 20,000 products. Most stores have
+            # far fewer SKUs than this; ShopifyQL is preferred for any
+            # aggregate-across-products question.
+            if pages_fetched >= 80:
+                logger.warning(
+                    "Hit pagination safety limit for price sort",
+                    pages_fetched=pages_fetched,
+                    total_products=len(all_products),
+                )
                 break
 
         logger.info(
@@ -749,9 +755,18 @@ class ShopifyGraphQLClient:
                 break
             cursor = page_info.get("endCursor")
 
-            # Safety limit: 40 pages = 10,000 orders
-            if pages_fetched >= 40:
-                logger.warning("Hit pagination safety limit for order aggregation")
+            # Safety limit: 500 pages = 125,000 orders. At Wellversed's
+            # ~3,400 orders/day this covers a full 30+ day window before
+            # silently undercounting. ShopifyQL is still strongly preferred
+            # because it aggregates server-side in one call — this path is
+            # only for cases ShopifyQL can't express (order-level detail).
+            if pages_fetched >= 500:
+                logger.warning(
+                    "Hit pagination safety limit for order aggregation",
+                    pages_fetched=pages_fetched,
+                    total_orders=total_orders,
+                    note="results are partial; prefer ShopifyQL for aggregates",
+                )
                 break
 
         logger.info(
